@@ -204,6 +204,9 @@ class Region:
         self.armory_owner = None
         self.turmoil = False
         self.attacked_this_turn = False
+        self.battle_active = False
+        self.battle_defender = None
+        self.starting_player = None
 
         self.center = (0, 0)
         self.corners = []
@@ -220,8 +223,10 @@ class Region:
 
     def controlling_player(self):
         # Rulebook-style simplification: a player controls a region if they have
-        # any herd or building there. If multiple players are present during combat,
-        # herd presence decides; in normal states only one player should remain.
+        # any herd or building there. Keep the defending owner during unresolved
+        # combat. A barn or armory still controls the region with zero herds.
+        if self.battle_active:
+            return self.battle_defender
         present = []
         for i in range(4):
             if self.has_player_presence(i):
@@ -314,6 +319,7 @@ class Game:
         return [(-2, -2), (2, -2), (-2, 2), (2, 2)]
 
     def place_starting_building_and_herds(self, player_index, region):
+        region.starting_player = player_index
         region.barn_owner = player_index
         region.add_herds(player_index, 2, healthy=True)
         region.human_token = None
@@ -452,8 +458,13 @@ class Game:
             self.players[idx].vp_tokens+=1; target.turmoil=True
         return True
 
+    def begin_battle(self, a, region, d, origin):
+        self.battle_context=dict(attacker=a, region=region, defender=d, origin=origin, round=0, regen_used=set())
+        region.battle_active=True; region.battle_defender=d
+
     def resolve_combat(self, attacker_idx, region, defender_idx, origin_region=None):
         a=attacker_idx; d=defender_idx if defender_idx!=a else None
+        self.begin_battle(a,region,d,origin_region)
         for i in (a,d):
             if i is not None and self.players[i].mutation=='Regenerative' and region.injured_herds.get(i,0)>0:
                 if self.players[i].is_ai_slot:
@@ -463,39 +474,79 @@ class Game:
                 self.status='Regenerative: choose healing timing.'; return
         return self.combat_exchange(a,region,d,origin_region)
 
+    def battle_record(self, **result):
+        self.battle_serial+=1
+        self.last_battle=dict(id=self.battle_serial, **result)
+        for idx in (result['attacker'],result['defender']):
+            if idx is not None: self.battle_reports[idx]=self.last_battle
+
+    def finish_battle(self, region):
+        region.battle_active=False; region.battle_defender=None; self.battle_context=None
+
     def combat_exchange(self, a, region, d, origin_region=None, regen_used=None):
-        # One exchange, as in V8.2; automatic ordinary damage/retreat policies.
-        humans=region.human_token or 0
-        if d is None and self.players[a].mutation=='Adorable': return
-        lines=[f'Combat in {region.region_type}']; region.human_revealed=bool(humans)
+        if self.battle_context is None:
+            self.begin_battle(a,region,d,origin_region)
+        ctx=self.battle_context; ctx['round']+=1
+        used=ctx['regen_used']
+        if regen_used is not None: used.add(regen_used)
+        humans=region.human_token or 0; humans_before=humans
+        lines=[f'Combat in {region.region_type} · exchange {ctx["round"]}']; region.human_revealed=bool(humans)
+        def units(i):
+            return dict(healthy=region.healthy_herds.get(i,0),injured=region.injured_herds.get(i,0)) if i is not None else dict(healthy=0,injured=0)
+        before_a,before_d=units(a),units(d)
         ar,ad=self.roll_combat_dice(region.total_herds(a)); dr,dd=self.roll_combat_dice((region.total_herds(d) if d is not None else 0)+humans)
-        ad+=self.armory_count(a); dd+=self.armory_count(d) if d is not None else 0
+        ab=self.armory_count(a); db=self.armory_count(d) if d is not None else 0
+        ad+=ab; dd+=db; attack_damage=ad
         lines += [f'Attacker {ar}: {ad} damage; defense {dr}: {dd} damage.']
         if humans:
-            # Automatic allocation prioritizes human defenders; farmer results affect humans only.
             human_hits=min(humans,ad+sum(x=='Farmer' for x in ar)); humans-=human_hits
             ad=max(0,ad-max(0,human_hits-sum(x=='Farmer' for x in ar)))
             region.human_token=humans or None; region.human_revealed=bool(humans)
         retreat=origin_region or self.find_retreat_region(region,a)
-        self.damage_in_combat(a,region,dd,retreat,lines)
-        if d is not None:
-            self.damage_in_combat(d,region,ad,self.find_retreat_region(region,d),lines)
-        if a!=regen_used: self.regenerate(a,region,lines)
-        if d is not None and d!=regen_used: self.regenerate(d,region,lines)
-        if region.total_herds(a)>0 and not humans and (d is None or not region.total_herds(d)):
+        aloss=self.damage_in_combat(a,region,dd,retreat,lines)
+        dretreat=self.find_retreat_region(region,d) if d is not None else None
+        dloss=self.damage_in_combat(d,region,ad,dretreat,lines) if d is not None else 0
+        for i in (a,d):
+            if i is not None and i not in used and self.players[i].mutation=='Regenerative' and region.injured_herds.get(i,0):
+                self.regenerate(i,region,lines); used.add(i)
+        after_a,after_d=units(a),units(d)
+        alive=region.total_herds(a)>0; defended=bool(humans or (d is not None and region.total_herds(d)))
+        if alive and not defended:
             if d is not None:
                 if region.barn_owner==d: region.barn_owner=None
                 if region.armory_owner==d: region.armory_owner=None
                 if not region.turmoil: self.players[a].vp_tokens+=1
                 region.turmoil=True
-            lines.append('Attacker takes control.')
-        elif region.total_herds(a)>0:
-            self.retreat_attackers(region,a,retreat); lines.append('Attackers retreat after the exchange.')
-        else: lines.append('No attacking herds remain in the region.')
-        self.last_roll_text='\n'.join(lines); self.add_log(lines[-1])
-        # Offer Field Hospital after simultaneous damage; no resurrection of losses.
+            outcome='victory'; lines.append('Attacker takes control.'); self.finish_battle(region)
+        elif alive:
+            outcome='decision'; lines.append('Both sides remain. Attacker must continue or retreat.')
+            self.events.append(dict(kind='battle',idx=a,region=region,attacker=a,defender=d,origin=origin_region))
+        else:
+            outcome='defeat'; lines.append('No attacking herds remain in the region.'); self.finish_battle(region)
+        self.battle_record(round=ctx['round'], attacker=a, defender=d, region=f'{region.q},{region.r}', terrain=region.region_type,
+            origin=f'{origin_region.q},{origin_region.r}' if origin_region else None, outcome=outcome, can_retreat=retreat is not None,
+            attacker_rolls=ar, defender_rolls=dr, attack_damage=attack_damage, defense_damage=dd, attacker_bonus=ab, defender_bonus=db,
+            attacker_before=before_a, defender_before=before_d, attacker_after=after_a, defender_after=after_d,
+            humans_before=humans_before, humans_after=humans, attacker_losses=aloss, defender_losses=dloss,
+            attacker_escaped=aloss if retreat is not None and self.players[a].mutation=='Zombie' else 0,
+            defender_escaped=dloss if d is not None and dretreat is not None and self.players[d].mutation=='Zombie' else 0, notes=lines[2:])
+        self.last_roll_text='\n'.join(lines); self.add_log(lines[-1]); self.status=lines[-1]
+        # Hospital reactions sit above the battle decision on the event stack.
         if d is not None: self.combat_hospital(d)
         self.combat_hospital(a)
+
+    def battle_decision(self, e, choice):
+        if choice not in ('continue','retreat'): raise ValueError('Choose continue or retreat.')
+        a,r,d,origin=e['attacker'],e['region'],e['defender'],e['origin']
+        if choice=='retreat':
+            retreat=origin or self.find_retreat_region(r,a)
+            if retreat is None: raise ValueError('No legal retreat region.')
+            if not self.retreat_attackers(r,a,retreat): raise ValueError('No surviving attackers to retreat.')
+            self.events.pop(); self.finish_battle(r)
+            result=dict(self.last_battle); result.pop('id',None); result.update(outcome='retreated',retreat_to=f'{retreat.q},{retreat.r}',notes=result['notes'][:-1]+['Surviving attackers returned to the retreat region.'])
+            self.battle_record(**result); self.add_log(f'{self.players[a].species} retreated to {retreat.q},{retreat.r}.'); self.last_roll_text=self.turn_log[-1]
+        else:
+            self.events.pop(); self.combat_exchange(a,r,d,origin)
 
     def roll_combat_dice(self, dice_count):
         rolls = [random.choice(COMBAT_DIE_FACES) for _ in range(max(0, dice_count))]
@@ -627,6 +678,8 @@ class Game:
             self.events.pop()
             if choice=='before': self.regenerate(idx,e['region'],[])
             self.combat_exchange(e['attacker'],e['region'],e['defender'],e['origin'],idx if choice=='before' else None)
+        elif kind=='battle':
+            self.battle_decision(e,choice)
         elif kind=='hospital':
             if choice not in ('play','pass'): raise ValueError('Choose play or pass.')
             if choice=='play':
@@ -664,12 +717,17 @@ class Game:
                 # Retain this window so additional affordable retaliations are possible.
                 self.strike(r,idx,choice=='pocket')
         if not self.events: self.status='Reaction resolved. Continue the turn.'
+        elif self.events[-1]['kind']=='battle': self.status='Both sides remain. Attacker must continue or retreat.'
 
     def auto_event(self):
         e=self.events[-1]; idx=e['idx']; p=self.players[idx]; kind=e['kind']; data={'choice':'pass'}
         if kind=='regen': data={'choice':'before'}
         elif kind=='strike': data={'choice':'hack' if self.spy_ready(idx,'Hacking') and p.mutation!='Radioactive' else 'accept'}
         elif kind=='hospital': data={'choice':'play'}
+        elif kind=='battle':
+            r=e['region']; d=e['defender']; defense=(r.total_herds(d) if d is not None else 0)+(r.human_token or 0)
+            can_retreat=e['origin'] is not None or self.find_retreat_region(r,idx) is not None
+            data={'choice':'continue' if not can_retreat or (self.battle_context['round']<4 and r.total_herds(idx)+self.armory_count(idx)>defense) else 'retreat'}
         elif kind=='insecure':
             targets=self.event_options(e)
             if targets:
@@ -866,6 +924,7 @@ class Game:
         self.turn_number=1; self.current_player_index=0; self.phase='Preparation'; self.game_over=False; self.winner=None
         self.turn_log=[]; self.last_roll_text='The farms are ready.'; self.status='Prepare your herds.'; self.nukiest_owner=None; self.turn_attacked_regions=set(); self.pending_dice=None
         self.spy_deck=SPY_DECK_TEMPLATE[:]; random.shuffle(self.spy_deck)
+        self.battle_context=None; self.last_battle=None; self.battle_serial=0; self.battle_reports={}
         self.events=[]; self.nuked_regions=set(); self.ready={}; self.flying_open=False; self.blackmail=None; self.turn_start_owners={}
         terrain=self.random_terrain() if terrain is None else list(terrain)
         if sorted(terrain)!=sorted(REGION_TYPES*5): raise ValueError("Invalid terrain layout.")
@@ -1097,7 +1156,7 @@ class Game:
         elif action=='move':
             source=self.region(data.get('source')); target=self.region(data.get('target')); count=data.get('count')
             require(type(count) is int and 1<=count<=sum(self.ready_herds(source,idx)),'Choose a herd count within the unused herds remaining at this source.')
-            require(self.move_or_attack(idx,source,target,count),'Invalid target or already attacked this turn.'); self.status='Movement/combat resolved.'
+            require(self.move_or_attack(idx,source,target,count),'Invalid target or already attacked this turn.'); self.status=self.status if self.events else 'Movement/combat resolved.'
         elif action in ('heal','build_barn','build_armory','launch_nuke'):
             r=self.region(data.get('region'))
             if action=='heal':
@@ -1136,7 +1195,7 @@ class Game:
         players=[]
         for i,p in enumerate(self.players):
             players.append(dict(species=p.species,color=p.color,name=p.player_name if not p.is_ai_slot else 'AI',ai=p.is_ai_slot,mutation=p.mutation,vp=self.visible_vp(i),herds=self.total_herds(i),buildings=self.building_count(i),resource_count=p.total_resources(),spy_count=len(p.spy_cards),spy_score=self.spy_score(i),ready_spies=[c for c in dict.fromkeys(p.spy_cards) if self.spy_ready(i,c)] if i==viewer else None,nukes=p.nuke_tokens_unspent,nuke_total=p.nuke_tokens_total,resources=p.resources.copy() if i==viewer else None,spies=p.spy_cards[:] if i==viewer else None))
-        regions=[dict(id=f'{r.q},{r.r}',q=r.q,r=r.r,terrain=r.region_type,resource=r.resource,owner=r.controlling_player(),humans=(r.human_token if r.human_revealed or (viewer is not None and r.controlling_player()==viewer and self.players[viewer].mutation=='Adorable') else '?') if r.human_token is not None else None,healthy=r.healthy_herds.copy(),injured=r.injured_herds.copy(),barn=r.barn_owner,armory=r.armory_owner,turmoil=r.turmoil,attacked=r.attacked_this_turn,ready=sum(self.ready_herds(r,viewer)) if viewer==self.current_player_index else 0,ready_injured=self.ready_herds(r,viewer)[1] if viewer==self.current_player_index else 0,nuked=r in self.nuked_regions) for r in self.regions]
+        regions=[dict(id=f'{r.q},{r.r}',q=r.q,r=r.r,terrain=r.region_type,resource=r.resource,owner=r.controlling_player(),home=r.starting_player,contested=r.battle_active,allied_humans=bool(r.human_token and r.controlling_player() is not None and self.players[r.controlling_player()].mutation=='Adorable'),humans=(r.human_token if r.human_revealed or (viewer is not None and r.controlling_player()==viewer and self.players[viewer].mutation=='Adorable') else '?') if r.human_token is not None else None,healthy=r.healthy_herds.copy(),injured=r.injured_herds.copy(),barn=r.barn_owner,armory=r.armory_owner,turmoil=r.turmoil,attacked=r.attacked_this_turn,ready=sum(self.ready_herds(r,viewer)) if viewer==self.current_player_index else 0,ready_injured=self.ready_herds(r,viewer)[1] if viewer==self.current_player_index else 0,nuked=r in self.nuked_regions) for r in self.regions]
         event=None
         if self.events:
             e=self.events[-1]; event={'kind':e['kind'],'idx':e['idx']}
@@ -1145,4 +1204,4 @@ class Game:
         blackmail=None
         if self.blackmail and self.blackmail[0]==viewer:
             v=self.blackmail[1]; blackmail={'victim':v,'resources':self.players[v].resources.copy()}
-        return dict(setup=self.setup_snapshot(),nuke_supply=self.nuke_supply(),event=event,blackmail=blackmail,flying=self.flying_open,players=players,regions=regions,turn=self.turn_number,current=self.current_player_index,phase=self.phase,over=self.game_over,winner=self.winner,nukiest=self.nukiest_owner,roll=self.last_roll_text,log=self.turn_log[-35:],status=self.status,deck_count=len(self.spy_deck),pending=self.pending_dice)
+        return dict(setup=self.setup_snapshot(),battle=self.battle_reports.get(viewer) if viewer is not None else self.last_battle,nuke_supply=self.nuke_supply(),event=event,blackmail=blackmail,flying=self.flying_open,players=players,regions=regions,turn=self.turn_number,current=self.current_player_index,phase=self.phase,over=self.game_over,winner=self.winner,nukiest=self.nukiest_owner,roll=self.last_roll_text,log=self.turn_log[-35:],status=self.status,deck_count=len(self.spy_deck),pending=self.pending_dice)
