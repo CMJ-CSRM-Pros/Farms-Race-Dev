@@ -14,7 +14,23 @@ class HTTPTests(unittest.TestCase):
    self.assertTrue(req(a,'/api/join',{'name':'Host'})['host']);self.assertFalse(req(b,'/api/join',{'name':'Guest'})['host'])
    req(a,'/api/claim',{'species':'Cows'});req(b,'/api/claim',{'species':'Sheep'})
    with self.assertRaises(urllib.error.HTTPError): req(b,'/api/start',{})
-   s=req(a,'/api/start',{});self.assertEqual(len(s['game']['regions']),25)
+   settings=req(a,'/api/battle_wait',{'mode':'passive'});self.assertEqual(settings['battle_wait_mode'],'passive')
+   s=req(a,'/api/start',{});self.assertEqual(len(s['game']['regions']),25);self.assertEqual(server.ROOM.game.battle_wait_mode,'passive')
+   for _ in range(24):
+    s=req(a,'/api/state');setup=s['game']['setup']
+    if setup is None:break
+    if setup['stage']=='roll':
+     for client in (a,b):
+      current=req(client,'/api/state')
+      if current['me'] in current['game']['setup']['pending']:
+       req(client,'/api/action',{'rev':current['rev'],'action':'setup_roll','params':{}})
+    else:
+     current=req(a,'/api/state');idx=current['game']['setup']['current']
+     client=a if idx==current['me'] else b if idx==1 else None
+     if client:
+      available=[x for x in ('-2,-2','2,-2','-2,2','2,2') if x not in current['game']['setup']['choices'].values()]
+      req(client,'/api/action',{'rev':current['rev'],'action':'setup_choose','params':{'region':available[0]}})
+   self.assertIsNone(req(a,'/api/state')['game']['setup'])
    self.assertEqual([r['id'] for r in req(b,'/api/state')['game']['regions']],[r['id'] for r in s['game']['regions']])
    for player in server.ROOM.game.players:player.mutation='Blue-Blooded'
    self.assertIsNone(req(b,'/api/state')['game']['players'][0]['resources'])

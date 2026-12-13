@@ -15,6 +15,7 @@ class CardHTTPTests(unittest.TestCase):
             req(a,'/api/join',{'name':'Host'});req(b,'/api/join',{'name':'Guest'});req(a,'/api/claim',{'species':'Cows'});req(b,'/api/claim',{'species':'Sheep'});req(a,'/api/start',{})
             g=server.ROOM.game
             with server.ROOM.lock:
+                g.setup=None;g.phase='Preparation';g.current_player_index=0
                 for p in g.players:p.mutation='Blue-Blooded'
                 for r in g.regions:r.human_token=None;r.healthy_herds={};r.injured_herds={};r.barn_owner=None;r.armory_owner=None
                 x=g.region('0,0');y=g.region('1,0');x.barn_owner=0;x.add_herds(0,2);y.barn_owner=1;y.add_herds(1,2)

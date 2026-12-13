@@ -96,7 +96,50 @@ class GameTests(unittest.TestCase):
         self.c.human_token=1;g.action(0,'move',{'source':'0,0','target':'0,1','count':4});self.assertEqual(g.events[-1]['kind'],'regen')
         with patch.object(g,'roll_combat_dice',side_effect=[(['Hit'],1),(['Hit'],1)]):g.action(0,'react',{'choice':'before'})
         self.assertEqual(self.c.injured_herds[0],1);self.assertEqual(self.c.total_herds(0),4)
+        if g.battle_context and g.battle_context['stage']=='round':g.action(0,'battle_ready',{'choice':'retreat'})
+        if g.battle_context and g.battle_context['stage']=='summary':g.action(0,'battle_close',{})
         self.give(0,'Field Hospital');g.spy_deck=['Thievery'];g.action(0,'exchange_spy',{'card':'Field Hospital'});self.assertEqual(g.players[0].spy_cards,['Thievery'])
+    def test_staged_battle_uses_multiple_adjacent_sources_and_private_ready_state(self):
+        g=self.g;self.prepare();self.c.add_herds(0,2);g.ready[self.c]=[2,0]
+        with patch.object(g,'roll_combat_dice',side_effect=[(['Blank']*3,0),(['Blank']*2,0),(['Blank']*3,0),(['Blank']*2,0)]):
+            g.action(0,'start_battle',{'target':'1,0','forces':[{'source':'0,0','count':1},{'source':'0,1','count':2}]})
+            self.assertEqual(g.battle_context['stage'],'round')
+            self.assertEqual(g.battle_context['origins'],[(self.a,1,0),(self.c,2,0)])
+            self.assertEqual(self.a.total_herds(0),2)
+            self.assertEqual(self.c.total_herds(0),0)
+            self.assertEqual(g.snapshot(0)['battle_flow']['my_role'],'attacker')
+            g.action(0,'battle_ready',{'choice':'continue'})
+            self.assertTrue(g.snapshot(1)['battle_flow']['ready']['0'])
+            self.assertFalse(g.snapshot(1)['battle_flow']['ready']['1'])
+            g.action(1,'battle_ready',{'choice':'ready'})
+            self.assertEqual(g.battle_context['round'],2)
+            g.action(0,'battle_ready',{'choice':'retreat'})
+            g.action(1,'battle_ready',{'choice':'ready'})
+        self.assertEqual(g.battle_context['stage'],'summary')
+        self.assertEqual(self.a.total_herds(0),3)
+        self.assertEqual(self.c.total_herds(0),2)
+        self.assertEqual(sum(g.ready_herds(self.a,0)),2)
+        self.assertEqual(sum(g.ready_herds(self.c,0)),0)
+        self.assertFalse(any(e['kind']=='retaliate' for e in g.events))
+        g.action(1,'battle_close',{})
+        self.assertIsNone(g.battle_context)
+    def test_staged_battle_validates_all_sources_before_moving_herds(self):
+        g=self.g;self.prepare();self.c.add_herds(0,1);g.ready[self.c]=[1,0]
+        with self.assertRaises(ValueError):
+            g.action(0,'start_battle',{'target':'1,0','forces':[{'source':'0,0','count':1},{'source':'0,1','count':2}]})
+        self.assertEqual(self.a.total_herds(0),3)
+        self.assertEqual(self.c.total_herds(0),1)
+        self.assertIsNone(g.battle_context)
+    def test_empty_retaliation_can_be_finished_without_a_target(self):
+        g=self.g;self.prepare();g.events=[{'kind':'retaliate','idx':0,'region':self.b}]
+        with patch.object(g,'event_options',return_value=[]):
+            g.action(0,'react',{'choice':'pass'})
+        self.assertFalse(g.events)
+    def test_battle_timeout_only_runs_in_active_mode(self):
+        g=self.g;g.battle_context={'stage':'round','deadline':100}
+        with patch('engine.time.monotonic',return_value=101):
+            g.battle_wait_mode='passive';self.assertFalse(g.battle_timeout_due())
+            g.battle_wait_mode='active';self.assertTrue(g.battle_timeout_due())
     def test_thievery_single_type_and_fresh_lock(self):
         g=self.g;self.prepare();p=g.players[0];p.resources.update(Wheat=1,Wood=1);g.spy_deck=['Thievery'];g.action(0,'buy_spy',{})
         with self.assertRaises(ValueError):g.action(0,'play_spy',{'card':'Thievery','resource':'Brick'})
