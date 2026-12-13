@@ -13,7 +13,7 @@ class PagesTests(unittest.TestCase):
             folder=Path(d); (folder/'_redirects').write_text('/ old 302')
             pages_proxy.build(folder,'https://first.trycloudflare.com/')
             self.assertFalse((folder/'_redirects').exists())
-            self.assertEqual(set(p.name for p in folder.iterdir()),{'index.html','app.js','style.css','assets','_headers','_worker.js','_routes.json'})
+            self.assertEqual(set(p.name for p in folder.iterdir()),{'index.html','app.js','style.css','interaction.css','assets','_headers','_worker.js','_routes.json'})
             self.assertIn('https://first.trycloudflare.com',(folder/'_worker.js').read_text())
             self.assertEqual(json.loads((folder/'_routes.json').read_text())['include'],['/api/*','/health'])
             for invalid in ['https://evil.test/','https://abc.trycloudflare.com.evil.test/','https://abc.trycloudflare.com:8443/','https://abc.trycloudflare.com/foo']:

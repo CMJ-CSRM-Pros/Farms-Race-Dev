@@ -29,6 +29,26 @@ class GameTests(unittest.TestCase):
         self.assertEqual(spectator['battle']['id'],participant['id'])
         self.assertNotIn('my_role',spectator['battle_flow'])
         self.assertNotIn('my_ready',spectator['battle_flow'])
+    def test_combatant_can_choose_between_wounding_and_killing_injured_herd(self):
+        g=self.g;self.prepare();self.b.healthy_herds={};self.b.injured_herds={1:1};self.b.add_herds(1,1,healthy=True);self.b.add_herds(0,1)
+        g.begin_battle(0,self.b,1,self.a)
+        with patch.object(g,'roll_combat_dice',side_effect=[(['Hit'],1),(['Blank','Blank'],0)]):
+            g.combat_exchange(0,self.b,1,self.a)
+        event=g.snapshot(1)['event']
+        self.assertEqual(event['kind'],'battle_damage')
+        self.assertEqual(len(event['options']),2)
+        wounded=next(i for i,x in enumerate(event['options']) if x['wounded']==1)
+        g.action(1,'react',{'allocation':str(wounded)})
+        self.assertEqual((self.b.healthy_herds.get(1,0),self.b.injured_herds.get(1,0)),(0,2))
+        self.assertEqual(g.snapshot(1)['battle']['defender_damage']['wounded'],1)
+    def test_lethal_damage_does_not_pause_for_allocation(self):
+        g=self.g;self.prepare();self.b.healthy_herds={};self.b.injured_herds={1:1};self.b.add_herds(0,1)
+        g.begin_battle(0,self.b,1,self.a)
+        with patch.object(g,'roll_combat_dice',side_effect=[(['Hit'],1),(['Blank'],0)]):
+            g.combat_exchange(0,self.b,1,self.a)
+        self.assertIsNone(g.snapshot(1)['event'])
+        self.assertEqual(g.snapshot(1)['battle']['outcome'],'victory')
+        self.assertEqual(g.snapshot(1)['battle']['defender_damage']['killed_injured'],1)
     def test_turn_order(self):
         g=self.g
         with self.assertRaises(ValueError):g.action(1,'prepare',{})
@@ -41,6 +61,8 @@ class GameTests(unittest.TestCase):
     def test_zombie_own_losses_retreat(self):
         g=self.g;self.prepare('Zombie');self.c.human_token=1;self.a.healthy_herds[0]=1;self.a.injured_herds[0]=1;g.reset_ready(0)
         with patch.object(g,'roll_combat_dice',side_effect=[(['Blank','Blank'],0),(['Hit'],1)]):g.action(0,'move',{'source':'0,0','target':'0,1','count':2})
+        damage=g.events[-1];allocation=next(i for i,option in enumerate(damage['options']) if option['killed_injured']==1)
+        g.action(0,'react',{'allocation':str(allocation)});g.battle_action(0,'battle_ready',{'choice':'retreat'})
         self.assertEqual(self.a.total_herds(0),2);self.assertEqual(self.a.injured_herds[0],1);self.assertEqual(self.c.total_herds(0),0);self.assertEqual(self.c.human_token,1)
     def test_zombie_does_not_raise_enemies_or_survive_nuke(self):
         g=self.g;self.prepare('Zombie');self.c.human_token=1
@@ -63,7 +85,22 @@ class GameTests(unittest.TestCase):
     def test_blue_blooded_setup(self):
         g=self.g;r=self.d;g.place_starting_building_and_herds(2,r)
         self.assertEqual(r.armory_owner,2);self.assertIsNone(r.barn_owner);self.assertEqual(r.total_herds(2),3)
-        g.perform_preparation(2);self.assertEqual(r.total_herds(2),4)
+        g.perform_preparation(2);self.assertEqual(r.total_herds(2),5)
+    def test_armory_recruits_two_herds_and_barn_recruits_one(self):
+        g=self.g
+        g.players[0].mutation='Blue-Blooded'
+        g.perform_preparation(0)
+        armory=g.region('0,0')
+        armory.barn_owner=None
+        armory.armory_owner=0
+        armory.healthy_herds={0:0}
+        barn=g.region('-1,0')
+        barn.barn_owner=0
+        barn.armory_owner=None
+        barn.healthy_herds={0:0}
+        g.perform_preparation(0)
+        self.assertEqual(armory.healthy_herds.get(0,0),2)
+        self.assertEqual(barn.healthy_herds.get(0,0),1)
     def test_deranged_payments(self):
         self.prepare('Deranged');g=self.g;p=g.players[0];p.resources['Wheat']=7
         with self.assertRaises(ValueError):g.action(0,'buy_spy',{'payment':{'Wheat':2}})
@@ -144,10 +181,23 @@ class GameTests(unittest.TestCase):
             g.action(0,'react',{'choice':'pass'})
         self.assertFalse(g.events)
     def test_battle_timeout_only_runs_in_active_mode(self):
-        g=self.g;g.battle_context={'stage':'round','deadline':100}
-        with patch('engine.time.monotonic',return_value=101):
-            g.battle_wait_mode='passive';self.assertFalse(g.battle_timeout_due())
-            g.battle_wait_mode='active';self.assertTrue(g.battle_timeout_due())
+        g=self.g
+        for stage in ('round','damage'):
+            g.battle_context={'stage':stage,'deadline':100}
+            with patch('engine.time.monotonic',return_value=101):
+                g.battle_wait_mode='passive';self.assertFalse(g.battle_timeout_due())
+                g.battle_wait_mode='active';self.assertTrue(g.battle_timeout_due())
+    def test_battle_damage_timeout_uses_default_allocation(self):
+        g=self.g;self.prepare();self.b.healthy_herds={};self.b.injured_herds={1:1};self.b.add_herds(1,1,healthy=True);self.b.add_herds(0,1)
+        g.begin_battle(0,self.b,1,self.a)
+        with patch('engine.time.monotonic',return_value=100),patch.object(g,'roll_combat_dice',side_effect=[(['Hit'],1),(['Blank','Blank'],0)]):
+            g.combat_exchange(0,self.b,1,self.a)
+        with patch('engine.time.monotonic',return_value=100):
+            self.assertEqual(g.snapshot(1)['battle_flow']['seconds_remaining'],180)
+        with patch('engine.time.monotonic',return_value=281):
+            self.assertTrue(g.battle_timeout_due());g.ai_step()
+        self.assertIsNone(g.snapshot(1)['event'])
+        self.assertEqual(self.b.injured_herds.get(1,0),0)
     def test_thievery_single_type_and_fresh_lock(self):
         g=self.g;self.prepare();p=g.players[0];p.resources.update(Wheat=1,Wood=1);g.spy_deck=['Thievery'];g.action(0,'buy_spy',{})
         with self.assertRaises(ValueError):g.action(0,'play_spy',{'card':'Thievery','resource':'Brick'})
@@ -197,6 +247,7 @@ class GameTests(unittest.TestCase):
                 g.ai_step()
                 self.assertTrue(all(0<=g.total_herds(i)<=MAX_HERDS_PER_PLAYER for i in range(4)))
                 self.assertTrue(all(v>=0 for p in g.players for v in p.resources.values()))
-                self.assertTrue(all(sum(r.has_player_presence(i) for i in range(4))<=1 or any(e['kind']=='regen' for e in g.events) for r in g.regions))
+                battle_region=g.battle_context['region'] if g.battle_context else None
+                self.assertTrue(all(sum(r.has_player_presence(i) for i in range(4))<=1 or r is battle_region or any(e['kind']=='regen' for e in g.events) for r in g.regions))
 
 if __name__=='__main__':unittest.main()
