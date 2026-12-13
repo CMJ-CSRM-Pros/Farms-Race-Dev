@@ -429,10 +429,13 @@ class Game:
             region.add_herds(player_index, amount, healthy=healthy)
         return amount
 
+    def ready_herds(self, source, idx):
+        h,n=self.ready.get(source,[0,0])
+        return min(h,source.healthy_herds.get(idx,0)),min(n,source.injured_herds.get(idx,0))
+
     def move_or_attack(self, idx, source, target, count, human_initiated=False):
         if target not in self.movement_targets(source,idx) or target in self.turn_attacked_regions or type(count) is not int: return False
-        h,n=self.ready.get(source,[source.healthy_herds.get(idx,0),source.injured_herds.get(idx,0)])
-        h=min(h,source.healthy_herds.get(idx,0)); n=min(n,source.injured_herds.get(idx,0))
+        h,n=self.ready_herds(source,idx)
         if not 1<=count<=h+n: return False
         moving_h=min(count,h); moving_n=count-moving_h
         self.ready[source]=[h-moving_h,n-moving_n]
@@ -781,7 +784,7 @@ class Game:
         candidates = []
         owned_resources = {r.resource for r in self.controlled_by(idx)}
         for source in self.controlled_by(idx):
-            herds = min(source.total_herds(idx),sum(self.ready.get(source,[0,0])))
+            herds = sum(self.ready_herds(source,idx))
             if herds <= 0:
                 continue
             for target in self.movement_targets(source, idx):
@@ -858,7 +861,7 @@ class Game:
         terrain=REGION_TYPES*5; random.shuffle(terrain)
         return terrain
 
-    def __init__(self, slots, terrain=None):
+    def __init__(self, slots, terrain=None, draft=False):
         self.players = [Player(species, color, icon, player_name=slots.get(species), is_ai_slot=species not in slots) for species,color,icon in SPECIES]
         self.turn_number=1; self.current_player_index=0; self.phase='Preparation'; self.game_over=False; self.winner=None
         self.turn_log=[]; self.last_roll_text='The farms are ready.'; self.status='Prepare your herds.'; self.nukiest_owner=None; self.turn_attacked_regions=set(); self.pending_dice=None
@@ -868,12 +871,63 @@ class Game:
         if sorted(terrain)!=sorted(REGION_TYPES*5): raise ValueError("Invalid terrain layout.")
         self.regions=[Region(q,r,*kind) for (q,r),kind in zip(((q,r) for r in range(-2,3) for q in range(-2,3)),terrain)]
         self.region_lookup={(r.q,r.r):r for r in self.regions}
+        self.setup = None
+        if draft:
+            self.phase='Setup'; self.status='Roll a six-sided die to determine corner selection order.'
+            self.setup={'stage':'roll','rolls':{i:[] for i in range(4)},'pending':list(range(4)), 'order':[], 'choices':{}}
+            self.advance_setup()
+        else:
+            self.finish_setup(dict(enumerate(self.starting_coords())))
+
+    def finish_setup(self, choices):
         self.assign_mutations(); self.place_human_tokens()
-        for i, coord in enumerate(self.starting_coords()):
-            self.place_starting_building_and_herds(i,self.region_lookup[coord])
+        for i in range(4):
+            self.place_starting_building_and_herds(i,self.region_lookup[choices[i]])
             for _ in range(max(0,i-1)): self.players[i].gain(random.choice(RESOURCE_TYPES))
         self.turn_start_owners={r:r.controlling_player() for r in self.regions}
+        self.setup=None; self.phase='Preparation'; self.status='Prepare your herds.'
         self.add_log('The uprising begins. First to 10 VP wins.')
+
+    def advance_setup(self):
+        # Roll only within tied groups; earlier rolls remain the primary ranking.
+        d=self.setup
+        while d['stage']=='roll':
+            for i in list(d['pending']):
+                if self.players[i].is_ai_slot:
+                    d['rolls'][i].append(random.randint(1,6)); d['pending'].remove(i)
+            if d['pending']: return
+            groups={}
+            for i,rolls in d['rolls'].items(): groups.setdefault(tuple(rolls),[]).append(i)
+            d['pending']=[i for group in groups.values() if len(group)>1 for i in group]
+            if d['pending']:
+                self.status='Tie! Only tied factions roll again.'
+                continue
+            d['order']=sorted(range(4),key=lambda i:tuple(d['rolls'][i])); d['stage']='choose'
+        while len(d['choices'])<4:
+            i=d['order'][len(d['choices'])]
+            self.status=f'{self.players[i].species}: choose an unclaimed starting corner.'
+            if not self.players[i].is_ai_slot: return
+            available=[c for c in self.starting_coords() if c not in d['choices'].values()]
+            d['choices'][i]=random.choice(available)
+        self.add_log('Corner selection order: '+', '.join(f'{self.players[i].species} ({" / ".join(map(str,d["rolls"][i]))})' for i in d['order']))
+        self.finish_setup(d['choices'])
+
+    def setup_action(self, idx, action, data):
+        d=self.setup
+        if self.players[idx].is_ai_slot: raise ValueError('AI faction.')
+        if action=='setup_roll' and d['stage']=='roll' and idx in d['pending']:
+            d['rolls'][idx].append(random.randint(1,6)); d['pending'].remove(idx)
+        elif action=='setup_choose' and d['stage']=='choose' and idx==d['order'][len(d['choices'])]:
+            r=self.region(data.get('region')); coord=(r.q,r.r)
+            if coord not in self.starting_coords() or coord in d['choices'].values(): raise ValueError('Choose an unclaimed starting corner.')
+            d['choices'][idx]=coord
+        else: raise ValueError('Wait for your setup roll or corner selection.')
+        self.advance_setup()
+
+    def setup_snapshot(self):
+        if self.setup is None: return None
+        d=self.setup
+        return dict(stage=d['stage'],rolls=[d['rolls'][i][:] for i in range(4)],pending=d['pending'][:],order=d['order'][:],choices={str(i):f'{q},{r}' for i,(q,r) in d['choices'].items()},current=d['order'][len(d['choices'])] if d['stage']=='choose' else None)
 
     def check_winner(self, silent=False):
         self.update_nukiest()
@@ -970,7 +1024,7 @@ class Game:
         self.consume_spy(idx,card); c=self.spy_deck.pop(); p.spy_cards.append(c); p.fresh_spies.append(c); return True
 
     def ai_step(self):
-        if self.game_over: return
+        if self.game_over or self.setup is not None: return
         if self.events:
             if self.players[self.events[-1]["idx"]].is_ai_slot: self.auto_event(); self.check_winner()
             return
@@ -1006,6 +1060,8 @@ class Game:
         def require(condition,msg):
             if not condition: raise ValueError(msg)
         require(not self.game_over,'Match is over.')
+        if self.setup is not None:
+            self.setup_action(idx,action,data); return
         if self.events:
             require(action=='react' and idx==self.events[-1]['idx'] and not self.players[idx].is_ai_slot,'A reaction is pending.')
             self.resolve_event(idx,data); self.check_winner(); return
@@ -1040,7 +1096,7 @@ class Game:
             self.advance_turn(); return
         elif action=='move':
             source=self.region(data.get('source')); target=self.region(data.get('target')); count=data.get('count')
-            require(type(count) is int and 1<=count<=source.total_herds(idx),'Invalid herd count.')
+            require(type(count) is int and 1<=count<=sum(self.ready_herds(source,idx)),'Choose a herd count within the unused herds remaining at this source.')
             require(self.move_or_attack(idx,source,target,count),'Invalid target or already attacked this turn.'); self.status='Movement/combat resolved.'
         elif action in ('heal','build_barn','build_armory','launch_nuke'):
             r=self.region(data.get('region'))
@@ -1080,7 +1136,7 @@ class Game:
         players=[]
         for i,p in enumerate(self.players):
             players.append(dict(species=p.species,color=p.color,name=p.player_name if not p.is_ai_slot else 'AI',ai=p.is_ai_slot,mutation=p.mutation,vp=self.visible_vp(i),herds=self.total_herds(i),buildings=self.building_count(i),resource_count=p.total_resources(),spy_count=len(p.spy_cards),spy_score=self.spy_score(i),ready_spies=[c for c in dict.fromkeys(p.spy_cards) if self.spy_ready(i,c)] if i==viewer else None,nukes=p.nuke_tokens_unspent,nuke_total=p.nuke_tokens_total,resources=p.resources.copy() if i==viewer else None,spies=p.spy_cards[:] if i==viewer else None))
-        regions=[dict(id=f'{r.q},{r.r}',q=r.q,r=r.r,terrain=r.region_type,resource=r.resource,owner=r.controlling_player(),humans=(r.human_token if r.human_revealed or (viewer is not None and r.controlling_player()==viewer and self.players[viewer].mutation=='Adorable') else '?') if r.human_token is not None else None,healthy=r.healthy_herds.copy(),injured=r.injured_herds.copy(),barn=r.barn_owner,armory=r.armory_owner,turmoil=r.turmoil,attacked=r.attacked_this_turn,ready=sum(self.ready.get(r,[0,0])) if viewer==self.current_player_index else 0,ready_injured=self.ready.get(r,[0,0])[1] if viewer==self.current_player_index else 0,nuked=r in self.nuked_regions) for r in self.regions]
+        regions=[dict(id=f'{r.q},{r.r}',q=r.q,r=r.r,terrain=r.region_type,resource=r.resource,owner=r.controlling_player(),humans=(r.human_token if r.human_revealed or (viewer is not None and r.controlling_player()==viewer and self.players[viewer].mutation=='Adorable') else '?') if r.human_token is not None else None,healthy=r.healthy_herds.copy(),injured=r.injured_herds.copy(),barn=r.barn_owner,armory=r.armory_owner,turmoil=r.turmoil,attacked=r.attacked_this_turn,ready=sum(self.ready_herds(r,viewer)) if viewer==self.current_player_index else 0,ready_injured=self.ready_herds(r,viewer)[1] if viewer==self.current_player_index else 0,nuked=r in self.nuked_regions) for r in self.regions]
         event=None
         if self.events:
             e=self.events[-1]; event={'kind':e['kind'],'idx':e['idx']}
@@ -1089,4 +1145,4 @@ class Game:
         blackmail=None
         if self.blackmail and self.blackmail[0]==viewer:
             v=self.blackmail[1]; blackmail={'victim':v,'resources':self.players[v].resources.copy()}
-        return dict(nuke_supply=self.nuke_supply(),event=event,blackmail=blackmail,flying=self.flying_open,players=players,regions=regions,turn=self.turn_number,current=self.current_player_index,phase=self.phase,over=self.game_over,winner=self.winner,nukiest=self.nukiest_owner,roll=self.last_roll_text,log=self.turn_log[-35:],status=self.status,deck_count=len(self.spy_deck),pending=self.pending_dice)
+        return dict(setup=self.setup_snapshot(),nuke_supply=self.nuke_supply(),event=event,blackmail=blackmail,flying=self.flying_open,players=players,regions=regions,turn=self.turn_number,current=self.current_player_index,phase=self.phase,over=self.game_over,winner=self.winner,nukiest=self.nukiest_owner,roll=self.last_roll_text,log=self.turn_log[-35:],status=self.status,deck_count=len(self.spy_deck),pending=self.pending_dice)

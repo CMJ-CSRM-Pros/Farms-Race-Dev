@@ -9,7 +9,7 @@ from http.cookies import SimpleCookie
 from engine import Game, SPECIES, RESOURCE_TYPES, SPY_CARD_LIBRARY, MUTATION_CARD_LIBRARY, BARN_COST, ARMORY_COST, SPY_COST, NUKE_COST
 
 WEB=Path(__file__).resolve().parent/'web'
-VERSION="8.6"
+VERSION="8.7"
 
 # Cloudflare Pages project name and its assigned public hostname are distinct.
 PAGES_PROJECT = os.environ.get("FARMS_PAGES_PROJECT", "brendan-sandbox-a")
@@ -56,7 +56,7 @@ class Room:
         while True:
             time.sleep(.85)
             with self.lock:
-                if self.game and not self.game.game_over and (self.mode!="tunnel" or self.tunnel_status=="online") and (self.game.players[self.game.events[-1]['idx']].is_ai_slot if self.game.events else self.game.current_player.is_ai_slot):
+                if self.game and self.game.setup is None and not self.game.game_over and (self.mode!="tunnel" or self.tunnel_status=="online") and (self.game.players[self.game.events[-1]['idx']].is_ai_slot if self.game.events else self.game.current_player.is_ai_slot):
                     try: self.game.ai_step(); self.changed()
                     except Exception as e: print('AI error:',repr(e)); self.game.status='AI error; host can restart the match.'; self.changed(); return
 
@@ -191,7 +191,7 @@ class Handler(SimpleHTTPRequestHandler):
                     if ROOM.game: raise ValueError('Match already started.')
                     slots={p['species']:p['name'] for p in ROOM.sessions.values() if p['species']}
                     if not slots: raise ValueError('Claim at least one faction.')
-                    ROOM.game=Game(slots, terrain=ROOM.terrain); ROOM.changed()
+                    ROOM.game=Game(slots, terrain=ROOM.terrain, draft=True); ROOM.changed()
                 elif path=='/api/reset':
                     if token!=ROOM.host: raise ValueError('Only the host can reset.')
                     ROOM.game=None; ROOM.changed()
@@ -203,6 +203,7 @@ class Handler(SimpleHTTPRequestHandler):
                     for s in ROOM.sessions.values():
                         if s['species']==p.species: s['species']=None
                     p.is_ai_slot=True; p.player_name=None
+                    if ROOM.game.setup is not None: ROOM.game.advance_setup()
                     if ROOM.game.current_player_index==i and ROOM.game.pending_dice is not None:
                         dice=ROOM.game.pending_dice; wild=ROOM.game.ai_choose_resource_need(i); ROOM.game.finish_production(dice,[wild if x=='Wild' else x for x in dice])
                     ROOM.game.add_log(f'{p.species} transferred to AI.'); ROOM.changed()
