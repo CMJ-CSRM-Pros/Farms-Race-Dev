@@ -6,10 +6,10 @@ from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlsplit
 from http.cookies import SimpleCookie
-from engine import Game, SPECIES, RESOURCE_TYPES, SPY_CARD_LIBRARY, MUTATION_CARD_LIBRARY, BARN_COST, ARMORY_COST, SPY_COST, NUKE_COST
+from engine import TURN_ORDER_MODES, Game, SPECIES, RESOURCE_TYPES, SPY_CARD_LIBRARY, MUTATION_CARD_LIBRARY, BARN_COST, ARMORY_COST, SPY_COST, NUKE_COST
 
 WEB=Path(__file__).resolve().parent/'web'
-VERSION="8.7"
+VERSION="8.9"
 
 # Cloudflare Pages project name and its assigned public hostname are distinct.
 PAGES_PROJECT = os.environ.get("FARMS_PAGES_PROJECT", "brendan-sandbox-a")
@@ -23,7 +23,7 @@ def publish_invite(url):
 class Room:
     def __init__(self):
         self.lock=threading.RLock(); self.sessions={}; self.host=None; self.game=None; self.rev=0; self.host_code=secrets.token_urlsafe(18); self.instance=secrets.token_hex(8); self.urls=[]; self.adapters=[]; self.bind="0.0.0.0"; self.port=8080; self.started=time.time(); self.gate=None; self.mode="lan"; self.public_url=None; self.secure=False
-        self.terrain=Game.random_terrain(); self.map_revision=1; self.tunnel_status="idle"; self.pages_enabled=True
+        self.turn_order_mode="default"; self.terrain=Game.random_terrain(); self.map_revision=1; self.tunnel_status="idle"; self.pages_enabled=True
     def randomize_map(self):
         new=Game.random_terrain()
         while new==self.terrain: new=Game.random_terrain()
@@ -49,6 +49,7 @@ class Room:
             if self.mode=='tunnel' and self.pages_enabled: state['permanent_invite']=PAGES_INVITE_URL
             state['tunnel_status']=self.tunnel_status
             if not self.game:
+                state['turn_order_mode']=self.turn_order_mode
                 state['map_revision']=self.map_revision
                 state['map_preview']=[dict(q=q,r=r,terrain=kind[0],resource=kind[1],start=([(-2,-2),(2,-2),(-2,2),(2,2)].index((q,r)) if (q,r) in [(-2,-2),(2,-2),(-2,2),(2,2)] else None)) for (q,r),kind in zip(((q,r) for r in range(-2,3) for q in range(-2,3)),self.terrain)]
         return state
@@ -56,7 +57,7 @@ class Room:
         while True:
             time.sleep(.85)
             with self.lock:
-                if self.game and self.game.setup is None and not self.game.game_over and (self.mode!="tunnel" or self.tunnel_status=="online") and (self.game.players[self.game.events[-1]['idx']].is_ai_slot if self.game.events else self.game.current_player.is_ai_slot):
+                if self.game and self.game.setup is None and self.game.round_roll is None and not self.game.game_over and (self.mode!="tunnel" or self.tunnel_status=="online") and (self.game.players[self.game.events[-1]['idx']].is_ai_slot if self.game.events else self.game.current_player.is_ai_slot):
                     try: self.game.ai_step(); self.changed()
                     except Exception as e: print('AI error:',repr(e)); self.game.status='AI error; host can restart the match.'; self.changed(); return
 
@@ -186,12 +187,18 @@ class Handler(SimpleHTTPRequestHandler):
                     if token!=ROOM.host: raise ValueError('Only the host can randomize the map.')
                     if ROOM.game: raise ValueError('Map is locked during a match.')
                     ROOM.randomize_map()
+                elif path=='/api/turn_order':
+                    if token!=ROOM.host: raise ValueError('Only the host can set turn order.')
+                    if ROOM.game: raise ValueError('Turn order is locked after setup starts.')
+                    mode=data.get('mode')
+                    if mode not in TURN_ORDER_MODES: raise ValueError('Invalid turn order mode.')
+                    ROOM.turn_order_mode=mode; ROOM.changed()
                 elif path=='/api/start':
                     if token!=ROOM.host: raise ValueError('Only the host can start.')
                     if ROOM.game: raise ValueError('Match already started.')
                     slots={p['species']:p['name'] for p in ROOM.sessions.values() if p['species']}
                     if not slots: raise ValueError('Claim at least one faction.')
-                    ROOM.game=Game(slots, terrain=ROOM.terrain, draft=True); ROOM.changed()
+                    ROOM.game=Game(slots, terrain=ROOM.terrain, draft=True, turn_order_mode=ROOM.turn_order_mode); ROOM.changed()
                 elif path=='/api/reset':
                     if token!=ROOM.host: raise ValueError('Only the host can reset.')
                     ROOM.game=None; ROOM.changed()
@@ -204,6 +211,7 @@ class Handler(SimpleHTTPRequestHandler):
                         if s['species']==p.species: s['species']=None
                     p.is_ai_slot=True; p.player_name=None
                     if ROOM.game.setup is not None: ROOM.game.advance_setup()
+                    if ROOM.game.round_roll is not None: ROOM.game.advance_round_roll()
                     if ROOM.game.current_player_index==i and ROOM.game.pending_dice is not None:
                         dice=ROOM.game.pending_dice; wild=ROOM.game.ai_choose_resource_need(i); ROOM.game.finish_production(dice,[wild if x=='Wild' else x for x in dice])
                     ROOM.game.add_log(f'{p.species} transferred to AI.'); ROOM.changed()
