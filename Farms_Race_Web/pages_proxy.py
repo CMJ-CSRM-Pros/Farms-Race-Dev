@@ -22,7 +22,7 @@ def build(folder, url, invite=INVITE):
     origin=tunnel_origin(url)
     public=https_url(invite).rstrip('/')
     folder=Path(folder); folder.mkdir(parents=True,exist_ok=True)
-    for name in ('index.html','app.js','style.css'):
+    for name in ('index.html','app.js','style.css','interaction.css'):
         shutil.copy2(ROOT/'web'/name,folder/name)
     assets=folder/'assets'; assets.mkdir(exist_ok=True)
     for png in (ROOT/'web'/'assets').glob('*.png'): shutil.copy2(png,assets/png.name)
@@ -41,6 +41,8 @@ def build(folder, url, invite=INVITE):
 /app.js
   Cache-Control: no-cache
 /style.css
+  Cache-Control: no-cache
+/interaction.css
   Cache-Control: no-cache
 """,encoding='utf-8')
     # Never carry forward a V8.5 redirect.
