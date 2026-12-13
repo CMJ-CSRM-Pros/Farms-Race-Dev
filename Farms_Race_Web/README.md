@@ -4,6 +4,8 @@ The current release adds staged, multi-source battles and a synchronized respons
 
 Each combat exchange is reported to both participants. The attacker chooses to continue or retreat; the defender can ready and use eligible Field Hospital cards. The next exchange starts after both sides ready. Retreat returns surviving attackers to their source properties, and either participant can close the final report. The host chooses Active (default, 180-second response windows) or Passive (wait indefinitely) before starting a match.
 
+Map hover cards now remain visible beside faction cards and hexes, including eligible Nuke targets and their visible defenses. The map focuses on the current player's territory at turn start; resource rolls list the player's controlled resource properties. Faction standings show established turn order. During combat, a player chooses how to distribute non-lethal damage when it can change herd health; damage that removes all herds resolves automatically. Battle reports remain available after closing and mark injured and killed units. The turn command only says **Discard & end turn** when the hand exceeds the limit.
+
 The current release also uses a permanent-address API reverse proxy. See [STABLE_PAGES.md](STABLE_PAGES.md) for launch instructions, error 1033 troubleshooting, automatic session reconnection, and limits. The older release notes and redirect instructions below are historical; do not create a `_redirects` file.
 
 # Farms Race — Web Edition (V8.5)

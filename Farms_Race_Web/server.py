@@ -97,7 +97,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header('X-Frame-Options','DENY')
         self.send_header('Referrer-Policy','no-referrer')
         self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-        if urlsplit(self.path).path in ('/','/index.html','/app.js','/style.css','/health'):
+        if urlsplit(self.path).path in ('/','/index.html','/app.js','/style.css','/interaction.css','/health'):
             self.send_header('Cache-Control','no-store')
         super().end_headers()
     def token(self):
@@ -131,7 +131,7 @@ class Handler(SimpleHTTPRequestHandler):
         elif self.static_allowed(path): super().do_GET()
         else: self.send_error(404)
     def static_allowed(self,path):
-        if path in ('/','/app.js','/style.css','/index.html'): return True
+        if path in ('/','/app.js','/style.css','/interaction.css','/index.html'): return True
         if not path.startswith('/assets/'): return False
         name=path[len('/assets/'):]
         return name in {p.name for p in (WEB/'assets').glob('*.png')} and (WEB/'assets'/name).is_file()

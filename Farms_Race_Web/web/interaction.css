@@ -1,0 +1,146 @@
+body>.player-info-tooltip {
+  position: fixed;
+  z-index: 40;
+  visibility: visible;
+  opacity: 1;
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  pointer-events: auto;
+}
+
+.human-badge svg {
+  width: 32px;
+  height: 32px;
+  color: #e3ddc9;
+}
+
+.map-hover-card {
+  position: fixed;
+  z-index: 35;
+  width: min(280px, calc(100vw - 16px));
+  max-height: min(70dvh, 480px);
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--lime);
+  border-radius: 12px;
+  background: #101b14;
+  box-shadow: 0 12px 35px #000d;
+  pointer-events: auto;
+}
+
+.map-card-heading,
+.map-card-herd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.map-card-heading b {
+  color: var(--lime);
+  font-size: 15px;
+}
+
+.map-hover-card p {
+  margin: 7px 0;
+  color: #d0dccb;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.map-card-herds {
+  display: grid;
+  gap: 5px;
+  margin: 9px 0;
+}
+
+.map-card-herd {
+  justify-content: flex-start;
+  padding: 5px;
+  border-radius: 6px;
+  background: #213126;
+  font-size: 11px;
+}
+
+.map-card-herd img {
+  width: 23px;
+  height: 23px;
+  object-fit: contain;
+}
+
+.map-card-herd b {
+  margin-left: auto;
+  text-align: right;
+  font-size: 10px;
+}
+
+.controlled-resources {
+  margin: 12px 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #17231a;
+}
+
+.controlled-resources>div {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+
+.controlled-resources>div small {
+  grid-column: 1/-1;
+  overflow-wrap: anywhere;
+}
+
+.controlled-resources>div b {
+  color: var(--gold);
+}
+
+.controlled-resources>p {
+  margin: 8px 0 0;
+  font-size: 11px;
+}
+
+.battle-damage-mark {
+  position: absolute;
+  z-index: 2;
+  top: 3px;
+  left: 3px;
+  color: #ff382e;
+  font-size: 38px;
+  font-weight: 1000;
+  line-height: 32px;
+  text-shadow: 0 1px 3px #000, 0 0 5px #fff;
+  pointer-events: none;
+}
+
+.battle-damage-mark.dead {
+  top: 5px;
+  left: -1px;
+  font-size: 30px;
+  letter-spacing: -7px;
+}
+
+.battle-countdown {
+  color: #ffb18d !important;
+  font-weight: 800;
+}
+
+.left .order-track {
+  grid-template-columns: 1fr;
+}
+
+@media(max-width:960px) {
+  .left .order-track {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media(max-width:600px) {
+  .left .order-track {
+    grid-template-columns: 1fr;
+  }
+}

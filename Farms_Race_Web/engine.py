@@ -398,10 +398,12 @@ class Game:
 
         herds_on_map = self.total_herds(idx)
         for region in self.regions:
-            if region.barn_owner == idx or region.armory_owner == idx:
-                if herds_on_map < MAX_HERDS_PER_PLAYER:
-                    region.add_herds(idx, 1, healthy=True)
-                    herds_on_map += 1
+            recruitment = 2 if region.armory_owner == idx else 1 if region.barn_owner == idx else 0
+            if recruitment:
+                count=min(recruitment,MAX_HERDS_PER_PLAYER-herds_on_map)
+                if count:
+                    region.add_herds(idx,count,healthy=True)
+                    herds_on_map += count
 
         self.flying_open = self.players[idx].mutation == "Flying"
         self.reset_ready(idx)
@@ -494,6 +496,44 @@ class Game:
             self.battle_context['deadline']=None
             self.status='Battle concluded. Review the report.'
 
+    def damage_allocations(self, idx, region, damage):
+        healthy=region.healthy_herds.get(idx,0); injured=region.injured_herds.get(idx,0)
+        amount=min(damage,healthy*2+injured)
+        choices=[]; seen=set()
+        for killed_healthy in range(healthy+1):
+            for wounded in range(healthy-killed_healthy+1):
+                for killed_injured in range(injured+1):
+                    result=(healthy-killed_healthy-wounded,injured-killed_injured+wounded)
+                    if 2*killed_healthy+wounded+killed_injured==amount and result not in seen:
+                        seen.add(result)
+                        choices.append(dict(killed_healthy=killed_healthy,wounded=wounded,killed_injured=killed_injured,healthy_after=result[0],injured_after=result[1]))
+        return choices
+
+    def apply_combat_damage(self, idx, region, damage, retreat, allocation=None):
+        before_healthy=region.healthy_herds.get(idx,0); before_injured=region.injured_herds.get(idx,0)
+        if allocation is None:
+            healthy=before_healthy; injured=before_injured; wounded=0; killed_healthy=0; injured_killed=0
+            for _ in range(damage):
+                if injured:
+                    injured-=1
+                    if wounded:
+                        wounded-=1; killed_healthy+=1
+                    else: injured_killed+=1
+                elif healthy:
+                    healthy-=1; injured+=1; wounded+=1
+                else: break
+            region.healthy_herds[idx]=healthy; region.injured_herds[idx]=injured; region.cleanup()
+        else:
+            killed_healthy=allocation['killed_healthy']; wounded=allocation['wounded']; injured_killed=allocation['killed_injured']
+            region.healthy_herds[idx]=before_healthy-killed_healthy-wounded
+            region.injured_herds[idx]=before_injured-injured_killed+wounded
+            region.cleanup()
+        casualties=killed_healthy+injured_killed
+        escaped=casualties if casualties and self.players[idx].mutation=='Zombie' and retreat is not None else 0
+        if escaped:
+            retreat.add_herds(idx,escaped,False)
+        return dict(wounded=wounded,killed_healthy=killed_healthy,killed_injured=injured_killed,escaped=escaped)
+
     def combat_exchange(self, a, region, d, origin_region=None, regen_used=None):
         if self.battle_context is None:
             self.begin_battle(a,region,d,origin_region)
@@ -517,13 +557,47 @@ class Game:
             ad=max(0,ad-max(0,human_hits-sum(x=='Farmer' for x in ar)))
             region.human_token=humans or None; region.human_revealed=bool(humans)
         retreat=origin_region or next((source for source,_,_ in ctx['origins']),None) or self.find_retreat_region(region,a)
-        aloss=self.damage_in_combat(a,region,dd,retreat,lines)
         dretreat=self.find_retreat_region(region,d) if d is not None else None
-        dloss=self.damage_in_combat(d,region,ad,dretreat,lines) if d is not None else 0
+        ctx['pending_exchange']=dict(
+            attacker=a,defender=d,region=region,origin=origin_region,retreat=retreat,defender_retreat=dretreat,
+            before_attacker=before_a,before_defender=before_d,attacker_rolls=ar,defender_rolls=dr,
+            attack_damage=attack_damage,defense_damage=dd,attacker_bonus=ab,defender_bonus=db,
+            humans_before=humans_before,humans_after=humans,human_killed=humans_before-humans,
+            notes=lines[2:],damage_queue=[(a,dd,retreat)]+([(d,ad,dretreat)] if d is not None else []),
+            damage_results={})
+        self.continue_combat_damage()
+
+    def continue_combat_damage(self):
+        ctx=self.battle_context; pending=ctx['pending_exchange']; region=pending['region']
+        while pending['damage_queue']:
+            idx,damage,retreat=pending['damage_queue'][0]
+            choices=self.damage_allocations(idx,region,damage)
+            unique={(x['killed_healthy'],x['wounded'],x['killed_injured']) for x in choices}
+            if len(unique)>1 and not self.players[idx].is_ai_slot:
+                options=[]
+                for i,choice in enumerate(choices):
+                    options.append(dict(choice,value=str(i),label=f"{choice['wounded']} healthy injured · {choice['killed_healthy']} healthy killed · {choice['killed_injured']} injured killed"))
+                ctx['stage']='damage'
+                ctx['deadline']=time.monotonic()+BATTLE_RESPONSE_SECONDS if self.battle_wait_mode=='active' else None
+                self.events.append(dict(kind='battle_damage',idx=idx,region=region,damage=damage,options=options))
+                self.status=f'{self.players[idx].species}: choose how to assign battle damage.'
+                return
+            result=self.apply_combat_damage(idx,region,damage,retreat)
+            pending['damage_results'][idx]=result
+            pending['damage_queue'].pop(0)
+        self.finish_combat_exchange()
+
+    def finish_combat_exchange(self):
+        ctx=self.battle_context; pending=ctx['pending_exchange']; region=pending['region']
+        a=pending['attacker']; d=pending['defender']; humans=pending['humans_after']; lines=pending['notes']
+        aloss=sum(pending['damage_results'].get(a,{}).get(k,0) for k in ('killed_healthy','killed_injured'))
+        dloss=sum(pending['damage_results'].get(d,{}).get(k,0) for k in ('killed_healthy','killed_injured')) if d is not None else 0
+        retreat=pending['retreat']; dretreat=pending['defender_retreat']
         for i in (a,d):
-            if i is not None and i not in used and self.players[i].mutation=='Regenerative' and region.injured_herds.get(i,0):
-                self.regenerate(i,region,lines); used.add(i)
-        after_a,after_d=units(a),units(d)
+            if i is not None and i not in ctx['regen_used'] and self.players[i].mutation=='Regenerative' and region.injured_herds.get(i,0):
+                self.regenerate(i,region,lines); ctx['regen_used'].add(i)
+        after_a=dict(healthy=region.healthy_herds.get(a,0),injured=region.injured_herds.get(a,0))
+        after_d=dict(healthy=region.healthy_herds.get(d,0),injured=region.injured_herds.get(d,0)) if d is not None else dict(healthy=0,injured=0)
         alive=region.total_herds(a)>0; defended=bool(humans or (d is not None and region.total_herds(d)))
         if alive and not defended:
             if d is not None:
@@ -538,16 +612,21 @@ class Game:
             ctx['deadline']=time.monotonic()+BATTLE_RESPONSE_SECONDS if self.battle_wait_mode=='active' else None
         else:
             outcome='defeat'; lines.append('No attacking herds remain in the region.'); self.finish_battle(region)
+        attack_damage=pending['attack_damage']; defense_damage=pending['defense_damage']
+        attacker_damage=pending['damage_results'].get(a,{})
+        defender_damage=pending['damage_results'].get(d,{}) if d is not None else {}
         self.battle_record(round=ctx['round'], attacker=a, defender=d, region=f'{region.q},{region.r}', terrain=region.region_type,
-            origin=f'{origin_region.q},{origin_region.r}' if origin_region else None, outcome=outcome, can_retreat=retreat is not None,
-            attacker_rolls=ar, defender_rolls=dr, attack_damage=attack_damage, defense_damage=dd, attacker_bonus=ab, defender_bonus=db,
-            attacker_before=before_a, defender_before=before_d, attacker_after=after_a, defender_after=after_d,
-            humans_before=humans_before, humans_after=humans, attacker_losses=aloss, defender_losses=dloss,
-            attacker_escaped=aloss if retreat is not None and self.players[a].mutation=='Zombie' else 0,
-            defender_escaped=dloss if d is not None and dretreat is not None and self.players[d].mutation=='Zombie' else 0,
-            attacker_origins=[dict(region=f'{src.q},{src.r}',healthy=h,injured=n) for src,h,n in ctx['origins']], notes=lines[2:])
+            origin=f'{pending["origin"].q},{pending["origin"].r}' if pending['origin'] else None, outcome=outcome, can_retreat=retreat is not None,
+            attacker_rolls=pending['attacker_rolls'], defender_rolls=pending['defender_rolls'],
+            attack_damage=attack_damage, defense_damage=defense_damage, attacker_bonus=pending['attacker_bonus'], defender_bonus=pending['defender_bonus'],
+            attacker_before=pending['before_attacker'], defender_before=pending['before_defender'], attacker_after=after_a, defender_after=after_d,
+            humans_before=pending['humans_before'], humans_after=humans, humans_killed=pending['human_killed'],
+            attacker_losses=aloss, defender_losses=dloss, attacker_damage=attacker_damage, defender_damage=defender_damage,
+            attacker_escaped=attacker_damage.get('escaped',0), defender_escaped=defender_damage.get('escaped',0),
+            attacker_origins=[dict(region=f'{src.q},{src.r}',healthy=h,injured=n) for src,h,n in ctx['origins']], notes=lines)
         ctx['exchanges'].append(self.last_battle.copy())
         self.last_roll_text='\n'.join(lines); self.add_log(lines[-1]); self.status=lines[-1]
+        ctx.pop('pending_exchange',None)
         if outcome=='decision':
             self.status='Both sides remain. Choose legal responses and ready for the next exchange.'
         else:
@@ -644,12 +723,14 @@ class Game:
 
     def battle_timeout_due(self):
         context=self.battle_context
-        return bool(context and context['stage']=='round' and self.battle_wait_mode=='active' and
+        return bool(context and context['stage'] in ('round','damage') and self.battle_wait_mode=='active' and
                     context['deadline'] is not None and time.monotonic()>=context['deadline'])
 
     def battle_ai_pending(self):
         context=self.battle_context
         if context is None: return False
+        if self.events and self.events[-1]['kind']=='battle_damage' and self.players[self.events[-1]['idx']].is_ai_slot:
+            return True
         if context['stage']=='summary':
             return all(self.players[i].is_ai_slot for i in (context['attacker'],context['defender']) if i is not None)
         return context['stage']=='round' and any(
@@ -810,6 +891,20 @@ class Game:
                         allocation=a
             else: raise ValueError('Choose Hacking or accept damage.')
             self.events.pop(); self.finish_strike(r,e['attacker'],pocket,idx,choice=='hack',allocation)
+        elif kind=='battle_damage':
+            options=e.get('options',[])
+            choice=data.get('allocation')
+            if not isinstance(choice,str) or not choice.isdigit() or int(choice)>=len(options):
+                raise ValueError('Choose a listed damage allocation.')
+            pending=self.battle_context.get('pending_exchange') if self.battle_context else None
+            if not pending or not pending['damage_queue'] or pending['damage_queue'][0][0]!=idx:
+                raise ValueError('Battle damage is no longer pending.')
+            allocation={key:options[int(choice)][key] for key in ('killed_healthy','wounded','killed_injured')}
+            _,damage,retreat=pending['damage_queue'].pop(0)
+            pending['damage_results'][idx]=self.apply_combat_damage(idx,e['region'],damage,retreat,allocation)
+            self.events.pop()
+            self.battle_context['deadline']=None
+            self.continue_combat_damage()
         else:
             targets=self.event_options(e)
             if choice=='pass' and (kind=='retaliate' or not targets): self.events.pop(); return
@@ -825,8 +920,9 @@ class Game:
                 else: raise ValueError('No such retaliation available.')
                 # Retain this window so additional affordable retaliations are possible.
                 self.strike(r,idx,choice=='pocket')
-        if not self.events: self.status='Reaction resolved. Continue the turn.'
-        elif self.events[-1]['kind']=='battle': self.status='Both sides remain. Attacker must continue or retreat.'
+        if kind!='battle_damage':
+            if not self.events: self.status='Reaction resolved. Continue the turn.'
+            elif self.events[-1]['kind']=='battle': self.status='Both sides remain. Attacker must continue or retreat.'
 
     def auto_event(self):
         e=self.events[-1]; idx=e['idx']; p=self.players[idx]; kind=e['kind']; data={'choice':'pass'}
@@ -837,6 +933,8 @@ class Game:
             r=e['region']; d=e['defender']; defense=(r.total_herds(d) if d is not None else 0)+(r.human_token or 0)
             can_retreat=e['origin'] is not None or self.find_retreat_region(r,idx) is not None
             data={'choice':'continue' if not can_retreat or (self.battle_context['round']<4 and r.total_herds(idx)+self.armory_count(idx)>defense) else 'retreat'}
+        elif kind=='battle_damage':
+            data={'allocation':'0'}
         elif kind=='insecure':
             targets=self.event_options(e)
             if targets:
@@ -1265,7 +1363,7 @@ class Game:
                 self.finish_battle_round()
             return
         if self.events:
-            if self.players[self.events[-1]["idx"]].is_ai_slot: self.auto_event(); self.check_winner()
+            if self.players[self.events[-1]["idx"]].is_ai_slot or self.battle_timeout_due(): self.auto_event(); self.check_winner()
             return
         if not self.current_player.is_ai_slot: return
         idx=self.current_player_index
@@ -1283,7 +1381,7 @@ class Game:
             for _ in range(4):
                 action=self.ai_take_action(idx)
                 if action: self.add_log(f'{self.current_player.display_name}: {action}.')
-                if self.check_winner() or self.events: return
+                if self.check_winner() or self.events or self.battle_context: return
             self.perform_resource_roll(idx)
         elif self.phase=='Discard':
             for _ in range(2):
@@ -1414,6 +1512,7 @@ class Game:
             e=self.events[-1]; event={'kind':e['kind'],'idx':e['idx']}
             if viewer==e['idx']:
                 event.update(region=f"{e['region'].q},{e['region'].r}" if 'region' in e else None,pocket=e.get('pocket',False),targets=[f'{r.q},{r.r}' for r in self.event_options(e)],hack=self.spy_ready(viewer,'Hacking'),pocket_ready=self.spy_ready(viewer,'Pocket Nuke'))
+                if e['kind']=='battle_damage': event.update(damage=e['damage'],options=e['options'])
         blackmail=None
         if self.blackmail and self.blackmail[0]==viewer:
             v=self.blackmail[1]; blackmail={'victim':v,'resources':self.players[v].resources.copy()}

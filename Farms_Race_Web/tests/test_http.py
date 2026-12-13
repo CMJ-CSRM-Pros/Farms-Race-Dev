@@ -9,7 +9,7 @@ class HTTPTests(unittest.TestCase):
   def req(client,path,data=None):
    r=urllib.request.Request(base+path,data=None if data is None else json.dumps(data).encode(),headers={'Content-Type':'application/json'});return json.load(client.open(r,timeout=3))
   try:
-   for path in ['/','/app.js','/style.css','/assets/animal_cows.png','/assets/tile_wheat.png']:
+   for path in ['/','/app.js','/style.css','/interaction.css','/assets/animal_cows.png','/assets/tile_wheat.png']:
     with a.open(base+path,timeout=3) as r:self.assertEqual(r.status,200);self.assertTrue(r.read())
    self.assertTrue(req(a,'/api/join',{'name':'Host'})['host']);self.assertFalse(req(b,'/api/join',{'name':'Guest'})['host'])
    req(a,'/api/claim',{'species':'Cows'});req(b,'/api/claim',{'species':'Sheep'})
