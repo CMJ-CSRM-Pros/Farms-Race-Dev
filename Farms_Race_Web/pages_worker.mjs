@@ -1,6 +1,6 @@
 /*__CONFIG__*/
 const getRoutes = new Set(['/api/state','/api/rules','/api/network','/api/health','/health']);
-const postRoutes = new Set(['/api/join','/api/claim','/api/start','/api/reset','/api/takeover','/api/action','/api/randomize_map']);
+const postRoutes = new Set(['/api/join','/api/claim','/api/start','/api/reset','/api/takeover','/api/action','/api/randomize_map','/api/turn_order']);
 function jsonError(error,status=503) {
   return new Response(JSON.stringify({error,reconnecting:status===503}),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Farms-Proxy':'8.6',...(status===503?{'Retry-After':'5'}:{})}});
 }
