@@ -1,6 +1,10 @@
-# V8.6 update — read first
+# V9.0 update — staged battles
 
-The current release replaces the old Pages redirect with a permanent-address API reverse proxy. See [STABLE_PAGES.md](STABLE_PAGES.md) for the current launch instructions, error 1033 troubleshooting, automatic session reconnection, and limits. The older release notes and redirect instructions below are historical; do not create a `_redirects` file for V8.6.
+The current release adds staged, multi-source battles and a synchronized response flow. Choose **Stage battle**, select an eligible target, and allocate unused herds from any adjacent friendly properties. The selection is only committed when the attack begins; buildings stay behind and undisclosed humans stay hidden until combat reveals them. Each herd remains limited to one move or battle per turn, and the same target may be attacked again if unused herds remain.
+
+Each combat exchange is reported to both participants. The attacker chooses to continue or retreat; the defender can ready and use eligible Field Hospital cards. The next exchange starts after both sides ready. Retreat returns surviving attackers to their source properties, and either participant can close the final report. The host chooses Active (default, 180-second response windows) or Passive (wait indefinitely) before starting a match.
+
+The current release also uses a permanent-address API reverse proxy. See [STABLE_PAGES.md](STABLE_PAGES.md) for launch instructions, error 1033 troubleshooting, automatic session reconnection, and limits. The older release notes and redirect instructions below are historical; do not create a `_redirects` file.
 
 # Farms Race — Web Edition (V8.5)
 
@@ -56,7 +60,7 @@ Use the host computer's actual local IPv4 address, not localhost. On Windows, `i
 
 The host owns the game state, dice, AI, turn order and move validation. Clients only send requested actions; they do not run separate copies of the game engine. Opponents' resource compositions and spy hands and unrevealed human counts are not sent in snapshots. Public combat and production logs remain visible.
 
-V8.3 supersedes the old card behavior. All eleven base-game mutation names and eleven distinct Spy types are implemented. See CARD_AUDIT.md for a per-card explanation and remaining differences from the physical game. Ordinary combat still uses a single simultaneous dice exchange, automatic allocation and retreat. Nuclear and card reaction windows are synchronized with all browsers. The host may transfer a disconnected responding faction to AI to resume play.
+V8.3 supersedes the old card behavior. All eleven base-game mutation names and eleven distinct Spy types are implemented. See CARD_AUDIT.md for a per-card explanation and remaining differences from the physical game. Combat uses simultaneous dice exchanges with automatic damage allocation; subsequent exchanges now wait for both participants to respond. Nuclear and card reaction windows are synchronized with all browsers. The host may transfer a disconnected responding faction to AI to resume play.
 
 Default LAN mode uses plain HTTP and must stay on a trusted private network. V8.4 adds mandatory-password remote modes with secure cookies, explicit host-code authorization, and an HTTPS tunnel or separately configured TLS listener/proxy. This is still a small private-match prototype, not a production public service; see REMOTE_HOSTING.md for limitations. The server hosts one match at a time and keeps it in memory; the desktop save/load feature has not yet been ported. Closing the server ends the match. A browser refresh alone does not end the match.
 
