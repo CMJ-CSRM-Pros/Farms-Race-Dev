@@ -21,6 +21,14 @@ class GameTests(unittest.TestCase):
         g=self.g;self.g.players[1].spy_cards=['Pocket Nuke'];g.players[1].resources['Wood']=3;self.d.human_token=2
         s=g.snapshot(0);self.assertIsNone(s['players'][1]['spies']);self.assertIsNone(s['players'][1]['resources']);self.assertEqual(next(r for r in s['regions'] if r['id']=='-1,0')['humans'],'?')
         self.assertEqual(g.snapshot(1)['players'][1]['spies'],['Pocket Nuke'])
+    def test_spectator_battle_report_is_read_only_and_shows_human_casualties(self):
+        g=self.g;self.c.human_token=2;self.c.add_herds(0,1);g.begin_battle(0,self.c,None,self.a)
+        with patch.object(g,'roll_combat_dice',side_effect=[(['Hit'],1),(['Blank','Blank'],0)]):g.combat_exchange(0,self.c,None,self.a)
+        participant=g.snapshot(0)['battle'];spectator=g.snapshot(2)
+        self.assertEqual((participant['humans_before'],participant['humans_after']),(2,1))
+        self.assertEqual(spectator['battle']['id'],participant['id'])
+        self.assertNotIn('my_role',spectator['battle_flow'])
+        self.assertNotIn('my_ready',spectator['battle_flow'])
     def test_turn_order(self):
         g=self.g
         with self.assertRaises(ValueError):g.action(1,'prepare',{})

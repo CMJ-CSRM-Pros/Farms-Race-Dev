@@ -1429,8 +1429,10 @@ class Game:
                 battle_flow['my_ready']=viewer in c['ready']
                 battle_flow['can_hospital']=self.can_play_battle_hospital(viewer) if c['stage'] in ('round','summary') else False
                 battle_flow['my_role']='attacker' if viewer==c['attacker'] else 'defender'
-        battle=self.battle_reports.get(viewer) if viewer is not None else self.last_battle
-        if self.battle_context is not None and viewer in (self.battle_context['attacker'],self.battle_context['defender']):
-            battle=dict(battle) if battle and self.battle_context['exchanges'] else None
-            if battle is not None: battle['exchanges']=[dict(exchange) for exchange in self.battle_context['exchanges']]
+        if self.battle_context is not None:
+            exchanges=self.battle_context['exchanges']
+            battle=dict(exchanges[-1]) if exchanges else None
+            if battle is not None: battle['exchanges']=[dict(exchange) for exchange in exchanges]
+        else:
+            battle=self.battle_reports.get(viewer) if viewer is not None else self.last_battle
         return dict(setup=self.setup_snapshot(),turn_order_mode=self.turn_order_mode,turn_order=self.turn_order[:],turn_order_rolls=self.turn_order_rolls,round_roll=self.round_roll_snapshot(),battle=battle,battle_flow=battle_flow,battle_wait_mode=self.battle_wait_mode,nuke_supply=self.nuke_supply(),event=event,blackmail=blackmail,flying=self.flying_open,players=players,regions=regions,turn=self.turn_number,current=self.current_player_index,phase=self.phase,over=self.game_over,winner=self.winner,nukiest=self.nukiest_owner,roll=self.last_roll_text,log=self.turn_log[-35:],status=self.status,deck_count=len(self.spy_deck),pending=self.pending_dice)
