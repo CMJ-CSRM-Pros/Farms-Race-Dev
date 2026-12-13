@@ -1,0 +1,32 @@
+"""End-to-end HTTP smoke test using separate cookie sessions."""
+import unittest, threading, json, urllib.request, urllib.error, http.cookiejar
+from http.server import ThreadingHTTPServer
+import server
+class HTTPTests(unittest.TestCase):
+ def test_multiplayer(self):
+  server.ROOM=server.Room(); srv=ThreadingHTTPServer(('127.0.0.1',0),server.Handler); t=threading.Thread(target=srv.serve_forever,daemon=True);t.start()
+  base='http://127.0.0.1:'+str(srv.server_address[1]); a,b=[urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())) for _ in range(2)]
+  def req(client,path,data=None):
+   r=urllib.request.Request(base+path,data=None if data is None else json.dumps(data).encode(),headers={'Content-Type':'application/json'});return json.load(client.open(r,timeout=3))
+  try:
+   for path in ['/','/app.js','/style.css','/assets/animal_cows.png','/assets/tile_wheat.png']:
+    with a.open(base+path,timeout=3) as r:self.assertEqual(r.status,200);self.assertTrue(r.read())
+   self.assertTrue(req(a,'/api/join',{'name':'Host'})['host']);self.assertFalse(req(b,'/api/join',{'name':'Guest'})['host'])
+   req(a,'/api/claim',{'species':'Cows'});req(b,'/api/claim',{'species':'Sheep'})
+   with self.assertRaises(urllib.error.HTTPError): req(b,'/api/start',{})
+   s=req(a,'/api/start',{});self.assertEqual(len(s['game']['regions']),25)
+   self.assertEqual([r['id'] for r in req(b,'/api/state')['game']['regions']],[r['id'] for r in s['game']['regions']])
+   for player in server.ROOM.game.players:player.mutation='Blue-Blooded'
+   self.assertIsNone(req(b,'/api/state')['game']['players'][0]['resources'])
+   with self.assertRaises(urllib.error.HTTPError): req(b,'/api/action',{'rev':s['rev'],'action':'prepare'})
+   s=req(a,'/api/action',{'rev':s['rev'],'action':'prepare'});self.assertEqual(s['game']['phase'],'Actions')
+   with self.assertRaises(urllib.error.HTTPError):req(a,'/api/action',{'rev':s['rev']-1,'action':'roll_resources'})
+   s=req(a,'/api/action',{'rev':s['rev'],'action':'roll_resources','params':{'choices':['Wood','Wheat']}})
+   if s['game']['pending']:s=req(a,'/api/action',{'rev':s['rev'],'action':'resolve_wild','params':{'choices':['Wood']*s['game']['pending'].count('Wild')}})
+   s=req(a,'/api/action',{'rev':s['rev'],'action':'end_turn'});self.assertEqual(s['game']['current'],1)
+   s=req(b,'/api/state');self.assertEqual(s['me'],1);s=req(b,'/api/action',{'rev':s['rev'],'action':'prepare'});self.assertEqual(s['game']['phase'],'Actions')
+   self.assertEqual(req(b,'/api/state')['me'],1)
+   req(a,'/api/takeover',{'index':1});self.assertIsNone(req(b,'/api/state')['me']);self.assertTrue(req(a,'/api/state')['game']['players'][1]['ai'])
+   self.assertIsNone(req(a,'/api/reset',{})['game'])
+  finally:srv.shutdown();srv.server_close();t.join()
+if __name__=='__main__':unittest.main()

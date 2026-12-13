@@ -1,0 +1,1092 @@
+"""Headless browser engine extracted from Farms Race V7. Desktop UI/network code omitted."""
+import random
+
+
+SPECIES = [
+    ("Cows", "#E53935", "COW"),
+    ("Sheep", "#F5F5F5", "SHP"),
+    ("Pigs", "#F48FB1", "PIG"),
+    ("Chickens", "#FBC02D", "HEN"),
+]
+
+RESOURCE_TYPES = ["Wheat", "Wood", "Brick", "Weapons", "Plutonium"]
+
+RESOURCE_COLORS = {
+    "Wheat": "#F6D45B",
+    "Wood": "#3F8F46",
+    "Brick": "#B8623A",
+    "Weapons": "#BFC7D5",
+    "Plutonium": "#66D1C9",
+}
+
+RESOURCE_SYMBOLS = {
+    "Wheat": "🌾",
+    "Wood": "🌲",
+    "Brick": "🧱",
+    "Weapons": "⚔",
+    "Plutonium": "☢",
+}
+
+TILE_ART_FILES = {
+    "Wheat": "tile_wheat.png",
+    "Wood": "tile_forest.png",
+    "Brick": "tile_brick.png",
+    "Weapons": "tile_weapons.png",
+    "Plutonium": "tile_plutonium.png",
+}
+
+REGION_TYPES = [
+    ("Fields", "Wheat"),
+    ("Forest", "Wood"),
+    ("Hills", "Brick"),
+    ("Weapons Factory", "Weapons"),
+    ("Power Plant", "Plutonium"),
+]
+
+REGION_LABEL_COLORS = {
+    "Fields": "#F3CA4E",
+    "Forest": "#2E7D32",
+    "Hills": "#A85F38",
+    "Weapons Factory": "#9EA8B8",
+    "Power Plant": "#5BC6BD",
+}
+
+BARN_COST = {"Wheat": 1, "Wood": 1, "Brick": 1, "Plutonium": 1}
+
+ARMORY_COST = {"Weapons": 3, "Plutonium": 2}
+
+SPY_COST = {"Wheat": 1, "Wood": 1}
+
+NUKE_COST = {"Weapons": 1, "Plutonium": 1, "Brick": 1}
+
+TRADE_RATE = 3
+
+HAND_LIMIT = 7
+
+TARGET_VP = 10
+
+MAX_HERDS_PER_PLAYER = 12
+
+MAX_BARNS_PER_PLAYER = 3
+
+MAX_ARMORIES_PER_PLAYER = 2
+
+ACTION_PHASES = {
+    "prepare": {"Preparation"}, "roll_resources": {"Actions"},
+    "end_turn": {"Discard"}, "move": {"Actions"}, "heal": {"Actions"},
+    "launch_nuke": {"Actions", "Discard"}, "play_spy": {"Actions", "Discard"}, "redistribute": {"Actions"}, "blackmail_reveal": {"Actions", "Discard"},
+    **{a: {"Actions", "Discard"} for a in ("build_barn", "build_armory", "buy_spy", "build_nuke", "trade")},
+}
+
+RESOURCE_DIE_FACES = ["Wheat", "Wood", "Brick", "Weapons", "Plutonium", "Wild"]
+
+COMBAT_DIE_FACES = ["Blank", "Blank", "Hit", "Hit", "Farmer", "Miss"]
+
+COMBAT_DIE_DAMAGE = {
+    "Blank": 0,
+    "Miss": 0,
+    "Hit": 1,
+    "Crit": 1,
+    "Farmer": 0,
+}
+
+VP_CARDS = ["Capitalism VP", "Carnivorous VP", "Domestication VP", "Plumbing VP"]
+# 24 cards, four unique VP cards. Exact non-VP multiplicities are a digital distribution.
+SPY_DECK_TEMPLATE = ["Blackmail", "Double Agent", "Field Hospital", "Hacking", "Pocket Nuke", "Propaganda"] * 3 + ["Thievery"] * 2 + VP_CARDS
+SPY_CARD_LIBRARY = {
+    "Blackmail": "Reveal the resources of a higher-scoring rival, then take up to three of your choice.",
+    "Double Agent": "Take up to two randomly selected resource cards from each rival with more public non-Spy VP.",
+    "Field Hospital": "Heal all surviving friendly herds, except in regions struck by a nuke this turn. Can also be played after combat damage.",
+    "Hacking": "React to an incoming nuke or Pocket Nuke to block its damage. Radioactive may exchange this card for a new Spy.",
+    "Pocket Nuke": "Strike an adjacent region for two total damage. No Nuke token awarded. The defender allocates damage.",
+    "Propaganda": "Demand one card of a selected resource from every opponent who has it.",
+    "Thievery": "Receive three cards of a single chosen resource.",
+    **{c: "Reveal to gain one VP, including on the turn this card was bought." for c in VP_CARDS},
+}
+MUTATION_CARD_LIBRARY = {
+    "Adorable": "Humans join your territory peacefully and help defend it. They cannot move with your herds.",
+    "Blue-Blooded": "Begin with an Armory and three healthy herds instead of a Barn and two herds.",
+    "Deranged": "Build with any mix of resources, but pay one more card than the standard total.",
+    "Flying": "After recruitment, freely redistribute herds among your controlled regions without using their normal action.",
+    "Hyper-Intelligent": "Use normal recipes or four matching resources; supply trades cost two matching cards.",
+    "Insecure": "Start with Plutonium. Whenever the raw dice match (including Lucky choices), launch a free adjacent nuke without earning a token.",
+    "Lucky": "Choose your production results. On other turns, receive a random resource for each Wild rolled (two matching cards for double Wild).",
+    "Radioactive": "Immune to ordinary and Pocket Nuke damage. Exchange Hacking for another Spy.",
+    "Regenerative": "Heal herds in battle once, either before damage or afterward. Exchange Field Hospital for another Spy.",
+    "Parasitic": "Also collect production from each adjacent rival region, counting each region only once per die.",
+    "Zombie": "Your own herds that would die in combat automatically retreat at one HP when a legal retreat is available. Nukes do not trigger this.",
+}
+MUTATIONS = list(MUTATION_CARD_LIBRARY)
+
+class Player:
+    def __init__(self, species, color, icon, is_human=False, player_name=None, controller_id=None, is_ai_slot=False):
+        self.species = species
+        self.color = color
+        self.icon = icon
+        self.is_human = is_human
+        self.player_name = player_name or ("You" if is_human else None)
+        self.controller_id = controller_id
+        self.is_ai_slot = is_ai_slot
+
+        self.resources = {r: 0 for r in RESOURCE_TYPES}
+        self.spy_cards = []
+        self.played_spy_vp = []
+        self.fresh_spies = []
+        self.nuke_tokens_total = 0
+        self.nuke_tokens_unspent = 0
+        self.vp_tokens = 0
+        self.mutation = None
+        self.eliminated = False
+
+    @property
+    def display_name(self):
+        if self.is_human:
+            return f"You: {self.species}"
+        if self.is_ai_slot:
+            return f"AI {self.species}"
+        if self.player_name:
+            return f"{self.player_name}: {self.species}"
+        return f"Remote {self.species}"
+
+    def payment_options(self, cost):
+        normal = dict(cost)
+        if self.mutation == "Deranged":
+            return []  # arbitrary mixture, validated by pay
+        options = [normal]
+        if self.mutation == "Hyper-Intelligent":
+            options += [{r: 4} for r in RESOURCE_TYPES]
+        return [x for x in options if all(self.resources.get(r, 0) >= n for r,n in x.items())]
+
+    def can_afford(self, cost):
+        return self.total_resources() >= sum(cost.values()) + 1 if self.mutation == "Deranged" else bool(self.payment_options(cost))
+
+    def pay(self, cost, payment=None):
+        if not self.can_afford(cost): return False
+        if payment is None:
+            if self.mutation == "Deranged":
+                payment = {}; left = sum(cost.values()) + 1
+                for r in sorted(RESOURCE_TYPES, key=lambda r:self.resources[r], reverse=True):
+                    n=min(left,self.resources[r]); payment[r]=n; left-=n
+            else: payment=self.payment_options(cost)[0]
+        if not isinstance(payment,dict) or any(r not in RESOURCE_TYPES or type(n) is not int or n<0 or n>self.resources[r] for r,n in payment.items()): return False
+        payment={r:n for r,n in payment.items() if n}
+        if self.mutation == "Deranged":
+            if sum(payment.values()) != sum(cost.values())+1: return False
+        elif payment not in self.payment_options(cost): return False
+        for r,n in payment.items(): self.resources[r]-=n
+        return True
+
+    def gain(self, resource, amount=1):
+        if resource in self.resources:
+            self.resources[resource] += amount
+
+    def total_resources(self):
+        return sum(self.resources.values())
+
+    def resource_text(self):
+        return " | ".join(f"{r}: {self.resources[r]}" for r in RESOURCE_TYPES)
+
+class Region:
+    def __init__(self, q, r, region_type, resource):
+        self.q = q
+        self.r = r
+        self.region_type = region_type
+        self.resource = resource
+
+        self.human_token = None       # hidden value 1-3; None after conquered/removed
+        self.human_revealed = False
+
+        # Herds are tracked as two buckets: healthy 2 HP and injured 1 HP.
+        self.healthy_herds = {}
+        self.injured_herds = {}
+
+        self.barn_owner = None
+        self.armory_owner = None
+        self.turmoil = False
+        self.attacked_this_turn = False
+
+        self.center = (0, 0)
+        self.corners = []
+
+    def total_herds(self, player_index):
+        return self.healthy_herds.get(player_index, 0) + self.injured_herds.get(player_index, 0)
+
+    def has_player_presence(self, player_index):
+        return (
+            self.total_herds(player_index) > 0
+            or self.barn_owner == player_index
+            or self.armory_owner == player_index
+        )
+
+    def controlling_player(self):
+        # Rulebook-style simplification: a player controls a region if they have
+        # any herd or building there. If multiple players are present during combat,
+        # herd presence decides; in normal states only one player should remain.
+        present = []
+        for i in range(4):
+            if self.has_player_presence(i):
+                present.append(i)
+        if len(present) == 1:
+            return present[0]
+        if len(present) > 1:
+            # During combat, choose the player with most herds.
+            return max(present, key=lambda idx: self.total_herds(idx))
+        return None
+
+    def add_herds(self, player_index, count, healthy=True):
+        if healthy:
+            self.healthy_herds[player_index] = self.healthy_herds.get(player_index, 0) + count
+        else:
+            self.injured_herds[player_index] = self.injured_herds.get(player_index, 0) + count
+
+    def remove_herds(self, player_index, count):
+        removed = 0
+        # Remove injured first.
+        injured = self.injured_herds.get(player_index, 0)
+        take = min(count, injured)
+        if take:
+            self.injured_herds[player_index] = injured - take
+            removed += take
+        remaining = count - take
+        healthy = self.healthy_herds.get(player_index, 0)
+        take = min(remaining, healthy)
+        if take:
+            self.healthy_herds[player_index] = healthy - take
+            removed += take
+        self.cleanup()
+        return removed
+
+    def damage_herds(self, player_index, damage):
+        """Apply damage to this player's herds. Healthy -> injured, injured -> dead."""
+        casualties = 0
+        for _ in range(damage):
+            injured = self.injured_herds.get(player_index, 0)
+            healthy = self.healthy_herds.get(player_index, 0)
+            if injured > 0:
+                self.injured_herds[player_index] = injured - 1
+                casualties += 1
+            elif healthy > 0:
+                self.healthy_herds[player_index] = healthy - 1
+                self.injured_herds[player_index] = self.injured_herds.get(player_index, 0) + 1
+            else:
+                break
+        self.cleanup()
+        return casualties
+
+    def heal_herd(self, player_index):
+        injured = self.injured_herds.get(player_index, 0)
+        if injured <= 0:
+            return False
+        self.injured_herds[player_index] = injured - 1
+        self.healthy_herds[player_index] = self.healthy_herds.get(player_index, 0) + 1
+        self.cleanup()
+        return True
+
+    def cleanup(self):
+        for d in [self.healthy_herds, self.injured_herds]:
+            for k in list(d.keys()):
+                if d[k] <= 0:
+                    del d[k]
+
+class Game:
+    @property
+    def current_player(self):
+        return self.players[self.current_player_index]
+
+
+    def assign_mutations(self):
+        available = MUTATIONS[:]
+        random.shuffle(available)
+        for player in self.players:
+            player.mutation = available.pop()
+
+    def place_human_tokens(self):
+        # Four corner regions are starting spaces and do not get human tokens.
+        for region in self.regions:
+            if (region.q, region.r) in self.starting_coords():
+                region.human_token = None
+            else:
+                # Rulebook distribution: more 2s than 1s/3s.
+                region.human_token = random.choice([1, 2, 2, 2, 2, 3, 3])
+                region.human_revealed = False
+
+    def starting_coords(self):
+        return [(-2, -2), (2, -2), (-2, 2), (2, 2)]
+
+    def place_starting_building_and_herds(self, player_index, region):
+        region.barn_owner = player_index
+        region.add_herds(player_index, 2, healthy=True)
+        region.human_token = None
+        region.human_revealed = False
+        if self.players[player_index].mutation == "Adorable": region.human_token=random.choice([1,2,2,3])
+        if self.players[player_index].mutation == "Insecure": self.players[player_index].gain("Plutonium")
+
+        # Blue-Blooded mutation gets armory instead of barn and extra herd.
+        if self.players[player_index].mutation == "Blue-Blooded":
+            region.barn_owner = None
+            region.armory_owner = player_index
+            region.add_herds(player_index, 1, healthy=True)
+
+    def neighbors(self, region):
+        dirs = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, -1), (-1, 1)]
+        result = []
+        for dq, dr in dirs:
+            n = self.region_lookup.get((region.q + dq, region.r + dr))
+            if n:
+                result.append(n)
+        return result
+
+    def hex_distance(self, a, b):
+        dq = a.q - b.q
+        dr = a.r - b.r
+        return max(abs(dq), abs(dr), abs(dq + dr))
+
+    def movement_range_for_player(self, player_index):
+        return 1
+
+    def movement_targets(self, source_region, player_index):
+        max_range = self.movement_range_for_player(player_index)
+        return [
+            region for region in self.regions
+            if region is not source_region and self.hex_distance(source_region, region) <= max_range
+        ]
+
+    def add_log(self, text):
+        self.turn_log.append(text)
+        self.turn_log = self.turn_log[-50:]
+
+    def controlled_by(self, player_index):
+        return [r for r in self.regions if r.controlling_player() == player_index]
+
+    def total_herds(self, player_index):
+        return sum(r.total_herds(player_index) for r in self.regions)
+
+    def building_count(self, player_index):
+        return sum(1 for r in self.regions if r.barn_owner == player_index or r.armory_owner == player_index)
+
+    def barn_count(self, player_index):
+        return sum(1 for r in self.regions if r.barn_owner == player_index)
+
+    def armory_count(self, player_index):
+        return sum(1 for r in self.regions if r.armory_owner == player_index)
+
+    def visible_vp(self, player_index):
+        player = self.players[player_index]
+        barns = self.barn_count(player_index)
+        armories = self.armory_count(player_index) * 2
+        nukiest = 1 if self.nukiest_owner == player_index else 0
+        spy_vp = len(player.played_spy_vp)
+        return barns + armories + player.vp_tokens + nukiest + spy_vp
+
+    def perform_preparation(self, idx):
+        for region in self.regions:
+            if region.controlling_player() == idx:
+                region.turmoil = False
+            if region.controlling_player() is None:
+                region.turmoil = False
+
+        herds_on_map = self.total_herds(idx)
+        for region in self.regions:
+            if region.barn_owner == idx or region.armory_owner == idx:
+                if herds_on_map < MAX_HERDS_PER_PLAYER:
+                    region.add_herds(idx, 1, healthy=True)
+                    herds_on_map += 1
+
+        self.flying_open = self.players[idx].mutation == "Flying"
+        self.reset_ready(idx)
+
+    def reset_ready(self, idx):
+        self.ready={r:[r.healthy_herds.get(idx,0),r.injured_herds.get(idx,0)] for r in self.regions}
+
+    def redistrib(self, idx, source, target, count):
+        if not self.flying_open or self.players[idx].mutation!='Flying' or source is target or source.controlling_player()!=idx or target.controlling_player()!=idx or type(count) is not int or not 1<=count<=source.total_herds(idx): return False
+        h=min(count,source.healthy_herds.get(idx,0)); n=count-h
+        source.healthy_herds[idx]=source.healthy_herds.get(idx,0)-h; source.injured_herds[idx]=source.injured_herds.get(idx,0)-n; source.cleanup()
+        target.add_herds(idx,h); target.add_herds(idx,n,False); target.cleanup(); self.reset_ready(idx); return True
+
+    def damage_in_combat(self, idx, region, damage, retreat, lines):
+        losses=region.damage_herds(idx,damage)
+        if losses and self.players[idx].mutation=='Zombie' and retreat is not None:
+            retreat.add_herds(idx,losses,False)
+            lines.append(f'{self.players[idx].species}: {losses} dying herds escaped as injured survivors (Zombie).')
+        return losses
+
+    def regenerate(self, idx, region, lines):
+        if self.players[idx].mutation=='Regenerative':
+            n=region.injured_herds.get(idx,0)
+            while region.heal_herd(idx): pass
+            if n: lines.append(f'{self.players[idx].species}: Regenerative healed {n} surviving herds.')
+
+    def combat_hospital(self, idx):
+        if self.spy_ready(idx,'Field Hospital') and any(r.injured_herds.get(idx,0) and r not in self.nuked_regions for r in self.regions):
+            self.events.append({'kind':'hospital','idx':idx})
+
+
+    def add_herds_with_supply_cap(self, player_index, region, count, healthy=True):
+        available = max(0, MAX_HERDS_PER_PLAYER - self.total_herds(player_index))
+        amount = min(count, available)
+        if amount > 0:
+            region.add_herds(player_index, amount, healthy=healthy)
+        return amount
+
+    def move_or_attack(self, idx, source, target, count, human_initiated=False):
+        if target not in self.movement_targets(source,idx) or target in self.turn_attacked_regions or type(count) is not int: return False
+        h,n=self.ready.get(source,[source.healthy_herds.get(idx,0),source.injured_herds.get(idx,0)])
+        h=min(h,source.healthy_herds.get(idx,0)); n=min(n,source.injured_herds.get(idx,0))
+        if not 1<=count<=h+n: return False
+        moving_h=min(count,h); moving_n=count-moving_h
+        self.ready[source]=[h-moving_h,n-moving_n]
+        source.healthy_herds[idx]=source.healthy_herds.get(idx,0)-moving_h; source.injured_herds[idx]=source.injured_herds.get(idx,0)-moving_n; source.cleanup()
+        owner=target.controlling_player(); enemy=owner is not None and owner!=idx
+        target.add_herds(idx,moving_h); target.add_herds(idx,moving_n,False); target.cleanup()
+        if enemy or (owner is None and target.human_token and self.players[idx].mutation!='Adorable'):
+            self.resolve_combat(idx,target,owner,source); self.turn_attacked_regions.add(target); target.attacked_this_turn=True
+        elif target.human_token and owner is None:
+            self.last_roll_text='Adorable: humans welcomed the herds without a fight.'; self.add_log(self.last_roll_text)
+        else: self.last_roll_text=f'{self.players[idx].species} moved {count} herd(s).'
+        # Conquest after a nuke can occur without a combat.
+        if target.controlling_player()==idx and not enemy and self.turn_start_owners.get(target) not in (None,idx) and not target.turmoil:
+            self.players[idx].vp_tokens+=1; target.turmoil=True
+        return True
+
+    def resolve_combat(self, attacker_idx, region, defender_idx, origin_region=None):
+        a=attacker_idx; d=defender_idx if defender_idx!=a else None
+        for i in (a,d):
+            if i is not None and self.players[i].mutation=='Regenerative' and region.injured_herds.get(i,0)>0:
+                if self.players[i].is_ai_slot:
+                    self.regenerate(i,region,[])
+                    return self.combat_exchange(a,region,d,origin_region,regen_used=i)
+                self.events.append(dict(kind='regen',idx=i,region=region,attacker=a,defender=d,origin=origin_region))
+                self.status='Regenerative: choose healing timing.'; return
+        return self.combat_exchange(a,region,d,origin_region)
+
+    def combat_exchange(self, a, region, d, origin_region=None, regen_used=None):
+        # One exchange, as in V8.2; automatic ordinary damage/retreat policies.
+        humans=region.human_token or 0
+        if d is None and self.players[a].mutation=='Adorable': return
+        lines=[f'Combat in {region.region_type}']; region.human_revealed=bool(humans)
+        ar,ad=self.roll_combat_dice(region.total_herds(a)); dr,dd=self.roll_combat_dice((region.total_herds(d) if d is not None else 0)+humans)
+        ad+=self.armory_count(a); dd+=self.armory_count(d) if d is not None else 0
+        lines += [f'Attacker {ar}: {ad} damage; defense {dr}: {dd} damage.']
+        if humans:
+            # Automatic allocation prioritizes human defenders; farmer results affect humans only.
+            human_hits=min(humans,ad+sum(x=='Farmer' for x in ar)); humans-=human_hits
+            ad=max(0,ad-max(0,human_hits-sum(x=='Farmer' for x in ar)))
+            region.human_token=humans or None; region.human_revealed=bool(humans)
+        retreat=origin_region or self.find_retreat_region(region,a)
+        self.damage_in_combat(a,region,dd,retreat,lines)
+        if d is not None:
+            self.damage_in_combat(d,region,ad,self.find_retreat_region(region,d),lines)
+        if a!=regen_used: self.regenerate(a,region,lines)
+        if d is not None and d!=regen_used: self.regenerate(d,region,lines)
+        if region.total_herds(a)>0 and not humans and (d is None or not region.total_herds(d)):
+            if d is not None:
+                if region.barn_owner==d: region.barn_owner=None
+                if region.armory_owner==d: region.armory_owner=None
+                if not region.turmoil: self.players[a].vp_tokens+=1
+                region.turmoil=True
+            lines.append('Attacker takes control.')
+        elif region.total_herds(a)>0:
+            self.retreat_attackers(region,a,retreat); lines.append('Attackers retreat after the exchange.')
+        else: lines.append('No attacking herds remain in the region.')
+        self.last_roll_text='\n'.join(lines); self.add_log(lines[-1])
+        # Offer Field Hospital after simultaneous damage; no resurrection of losses.
+        if d is not None: self.combat_hospital(d)
+        self.combat_hospital(a)
+
+    def roll_combat_dice(self, dice_count):
+        rolls = [random.choice(COMBAT_DIE_FACES) for _ in range(max(0, dice_count))]
+        damage = sum(COMBAT_DIE_DAMAGE[result] for result in rolls)
+        return rolls, damage
+
+    def roll_damage(self, dice_count):
+        # Kept for compatibility with older AI/helper code.
+        _, damage = self.roll_combat_dice(dice_count)
+        return damage
+
+    def retreat_attackers(self, combat_region, attacker_idx, origin_region=None):
+        h = combat_region.healthy_herds.get(attacker_idx, 0)
+        inj = combat_region.injured_herds.get(attacker_idx, 0)
+        if h <= 0 and inj <= 0:
+            return False
+
+        retreat = origin_region if origin_region is not None else self.find_retreat_region(combat_region, attacker_idx)
+        if retreat is None:
+            return False
+
+        combat_region.healthy_herds[attacker_idx] = 0
+        combat_region.injured_herds[attacker_idx] = 0
+        combat_region.cleanup()
+        retreat.add_herds(attacker_idx, h, True)
+        retreat.add_herds(attacker_idx, inj, False)
+        return True
+
+    def find_retreat_region(self, from_region, player_idx):
+        controlled = [n for n in self.neighbors(from_region) if n.controlling_player() == player_idx]
+        if controlled:
+            return random.choice(controlled)
+        empty = [n for n in self.neighbors(from_region) if n.controlling_player() is None and (n.human_token is None or self.players[player_idx].mutation=="Adorable")]
+        if empty:
+            return random.choice(empty)
+        return None
+
+    def nuke_targets(self, idx, origin=None):
+        return [r for r in self.regions if any(n.controlling_player()==idx or n is origin for n in self.neighbors(r))]
+
+    def spy_ready(self,idx,card):
+        p=self.players[idx]
+        return p.spy_cards.count(card) > (0 if card in VP_CARDS else p.fresh_spies.count(card))
+
+    def consume_spy(self,idx,card):
+        p=self.players[idx]; p.spy_cards.remove(card)
+        if card in p.fresh_spies and p.spy_cards.count(card)<p.fresh_spies.count(card): p.fresh_spies.remove(card)
+
+    def buy_spy(self,idx,payment=None):
+        p=self.players[idx]
+        if not self.spy_deck or not p.pay(SPY_COST,payment): return False
+        c=self.spy_deck.pop(); p.spy_cards.append(c); p.fresh_spies.append(c); return True
+
+    def nuke_supply(self): return max(0,16-sum(p.nuke_tokens_total for p in self.players))
+
+    def can_retaliate(self,idx,origin):
+        p=self.players[idx]
+        return bool(self.nuke_targets(idx,origin)) and (p.nuke_tokens_unspent>0 or (self.nuke_supply()>0 and p.can_afford(NUKE_COST)) or self.spy_ready(idx,'Pocket Nuke'))
+
+    def strike(self,region,attacker,pocket=False,allow_response=True):
+        victim=region.controlling_player()
+        if victim is not None and victim!=attacker and (self.spy_ready(victim,'Hacking') or (pocket and (region.total_herds(victim)>0 or region.human_token) and self.players[victim].mutation!='Radioactive')):
+            self.events.append(dict(kind='strike',idx=victim,attacker=attacker,region=region,pocket=pocket)); self.status='Waiting for nuclear defense.'
+        else:
+            self.finish_strike(region,attacker,pocket,victim,False,None,allow_response)
+
+    def finish_strike(self,r,attacker,pocket,victim,blocked=False,allocation=None,allow_response=True):
+        if not blocked:
+            self.nuked_regions.add(r)
+            human_damage=2 if pocket else (r.human_token or 0)
+            turn_idx=self.current_player_index
+            old_h=r.healthy_herds.get(turn_idx,0); old_n=r.injured_herds.get(turn_idx,0)
+            for i,p in enumerate(self.players):
+                if p.mutation=='Radioactive': continue
+                if pocket:
+                    if allocation is not None and i==victim:
+                        ik,hk,hi,hd=allocation; human_damage=hd
+                        r.injured_herds[i]=r.injured_herds.get(i,0)-ik+hi; r.healthy_herds[i]=r.healthy_herds.get(i,0)-hk-hi
+                    else:
+                        # Spend only two damage total, including any allied humans.
+                        if i==victim:
+                            human_damage=min(2,r.human_token or 0); r.damage_herds(i,2-human_damage)
+                        elif r.total_herds(i): r.damage_herds(i,2)
+                else:
+                    h=r.healthy_herds.pop(i,0); r.injured_herds.pop(i,None)
+                    if h: r.injured_herds[i]=h
+                r.cleanup()
+            if r.human_token and not (victim is not None and self.players[victim].mutation=='Radioactive'):
+                r.human_token=max(0,r.human_token-human_damage) or None; r.human_revealed=bool(r.human_token)
+            if r in self.ready:
+                i=self.current_player_index; h,n=self.ready[r]
+                new_h=r.healthy_herds.get(i,0); new_n=r.injured_herds.get(i,0)
+                if not pocket and self.players[i].mutation!='Radioactive': self.ready[r]=[0,min(h,new_n)]
+                elif pocket and self.players[i].mutation!='Radioactive':
+                    if allocation is not None and i==victim: ik,hk,hi,_=allocation
+                    else:
+                        # Default applies damage to injured herds first, then healthy.
+                        damage=2-(human_damage if i==victim else 0)
+                        ik=min(old_n,damage); remain=damage-ik; hk=min(old_h,remain//2); hi=min(max(0,old_h-hk),remain%2)
+                    # Prefer to preserve ready pieces when otherwise identical.
+                    lost_h=max(0,h-new_h); self.ready[r]=[min(h,new_h),min(new_n,max(0,n-ik)+min(lost_h,hi))]
+                else: self.ready[r]=[min(h,new_h),min(n,new_n)]
+        label='Pocket Nuke' if pocket else 'Nuke'
+        self.last_roll_text=f'{label} at {r.region_type}: '+('blocked by Hacking.' if blocked else 'resolved; Radioactive herds immune.')
+        self.add_log(self.last_roll_text)
+        if allow_response and victim is not None and victim!=attacker and self.can_retaliate(victim,r): self.events.append(dict(kind='retaliate',idx=victim,region=r))
+
+    def apply_nuke_damage(self, region, attacker_index):
+        self.strike(region,attacker_index)
+
+    def heal_hospital(self,idx):
+        for r in self.regions:
+            if r not in self.nuked_regions:
+                while r.heal_herd(idx): pass
+        # A free spy heal does not restore already-used normal actions.
+        if idx==self.current_player_index:
+            for r,(h,n) in self.ready.items():
+                if r not in self.nuked_regions: self.ready[r]=[min(h+n,r.healthy_herds.get(idx,0)),0]
+
+    def event_options(self,e):
+        if e['kind'] in ('insecure','retaliate'): return self.nuke_targets(e['idx'], e.get('region'))
+        return []
+
+    def resolve_event(self,idx,data):
+        e=self.events[-1]; p=self.players[idx]; kind=e['kind']; choice=data.get('choice')
+        if idx!=e['idx']: raise ValueError('Another player must respond.')
+        if kind=='regen':
+            if choice not in ('before','after'): raise ValueError('Choose healing timing.')
+            self.events.pop()
+            if choice=='before': self.regenerate(idx,e['region'],[])
+            self.combat_exchange(e['attacker'],e['region'],e['defender'],e['origin'],idx if choice=='before' else None)
+        elif kind=='hospital':
+            if choice not in ('play','pass'): raise ValueError('Choose play or pass.')
+            if choice=='play':
+                if not self.spy_ready(idx,'Field Hospital'): raise ValueError('Card unavailable.')
+                self.consume_spy(idx,'Field Hospital'); self.heal_hospital(idx); self.add_log(f'{p.species} played Field Hospital.')
+            self.events.pop()
+        elif kind=='strike':
+            r=e['region']; pocket=e['pocket']; allocation=None
+            if choice=='hack':
+                if not self.spy_ready(idx,'Hacking'): raise ValueError('Hacking unavailable.')
+                self.consume_spy(idx,'Hacking')
+            elif choice=='accept':
+                if pocket and p.mutation!='Radioactive':
+                    h=r.healthy_herds.get(idx,0); n=r.injured_herds.get(idx,0); a=data.get('allocation')
+                    if a is not None:
+                        if not isinstance(a,list) or len(a)!=4 or any(type(x) is not int or x<0 for x in a): raise ValueError('Invalid damage allocation.')
+                        ik,hk,hi,hd=a
+                        if ik>n or hk+hi>h or hd>(r.human_token or 0) or ik+2*hk+hi+hd!=min(2,h*2+n+(r.human_token or 0)): raise ValueError('Assign all damage to existing herds.')
+                        allocation=a
+            else: raise ValueError('Choose Hacking or accept damage.')
+            self.events.pop(); self.finish_strike(r,e['attacker'],pocket,idx,choice=='hack',allocation)
+        else:
+            targets=self.event_options(e)
+            if choice=='pass' and (kind=='retaliate' or not targets): self.events.pop(); return
+            r=self.region(data.get('region'))
+            if r not in targets: raise ValueError('Target is not adjacent.')
+            if kind=='insecure':
+                if choice!='free': raise ValueError('Launch the mandatory free strike.')
+                self.events.pop(); self.strike(r,idx)
+            else:
+                if choice=='token' and p.nuke_tokens_unspent>0: p.nuke_tokens_unspent-=1
+                elif choice=='build' and self.nuke_supply()>0 and p.pay(NUKE_COST,data.get('payment')): p.nuke_tokens_total+=1; self.update_nukiest()
+                elif choice=='pocket' and self.spy_ready(idx,'Pocket Nuke'): self.consume_spy(idx,'Pocket Nuke')
+                else: raise ValueError('No such retaliation available.')
+                # Retain this window so additional affordable retaliations are possible.
+                self.strike(r,idx,choice=='pocket')
+        if not self.events: self.status='Reaction resolved. Continue the turn.'
+
+    def auto_event(self):
+        e=self.events[-1]; idx=e['idx']; p=self.players[idx]; kind=e['kind']; data={'choice':'pass'}
+        if kind=='regen': data={'choice':'before'}
+        elif kind=='strike': data={'choice':'hack' if self.spy_ready(idx,'Hacking') and p.mutation!='Radioactive' else 'accept'}
+        elif kind=='hospital': data={'choice':'play'}
+        elif kind=='insecure':
+            targets=self.event_options(e)
+            if targets:
+                r=max(targets,key=lambda r:(r.controlling_player()!=idx, (r.human_token or 0)+sum(r.total_herds(i) for i in range(4) if i!=idx)))
+                data={'choice':'free','region':f'{r.q},{r.r}'}
+        # AI declines optional retaliation to avoid runaway exchanges.
+        self.resolve_event(idx,data)
+
+    def steal_random_resource(self, victim_idx, thief_idx):
+        victim = self.players[victim_idx]
+        thief = self.players[thief_idx]
+        possible = [r for r in RESOURCE_TYPES for _ in range(victim.resources[r])]
+        if not possible:
+            return None
+        resource = random.choice(possible)
+        victim.resources[resource] -= 1
+        thief.resources[resource] += 1
+        return resource
+
+    def richest_opponent(self, idx):
+        opponents = [i for i in range(len(self.players)) if i != idx and self.players[i].total_resources() > 0]
+        if not opponents:
+            return None
+        return max(opponents, key=lambda i: self.players[i].total_resources())
+
+    def ai_take_action(self, idx):
+        p = self.players[idx]
+        for card in ('Hacking','Field Hospital'):
+            if self.exchange_spy(idx,card): return f'exchanged {card}'
+
+        # Play VP spy if it helps or random.
+        vp_spies = [c for c in p.spy_cards if c.endswith("VP")]
+        if self.phase in ("Actions", "Discard") and vp_spies and (self.visible_vp(idx) + 1 >= TARGET_VP or random.random() < 0.25):
+            self.play_spy_card(vp_spies[0], idx)
+            return f"played {vp_spies[0]}"
+
+        # Build Armory if possible.
+        armory_options = [r for r in self.controlled_by(idx) if r.barn_owner == idx]
+        if armory_options and self.armory_count(idx) < MAX_ARMORIES_PER_PLAYER and p.can_afford(ARMORY_COST):
+            target = max(armory_options, key=lambda r: len(self.enemy_or_human_neighbors(r, idx)))
+            p.pay(ARMORY_COST)
+            target.barn_owner = None
+            target.armory_owner = idx
+            return "upgraded Armory"
+
+        # Build Barn.
+        barn_options = [r for r in self.controlled_by(idx) if r.barn_owner is None and r.armory_owner is None]
+        if barn_options and self.barn_count(idx) < MAX_BARNS_PER_PLAYER and p.can_afford(BARN_COST):
+            target = max(barn_options, key=lambda r: self.region_value(r))
+            p.pay(BARN_COST)
+            target.barn_owner = idx
+            return "built Barn"
+
+        # Build Nuke.
+        if self.nuke_supply()>0 and p.can_afford(NUKE_COST) and random.random() < 0.45:
+            p.pay(NUKE_COST)
+            p.nuke_tokens_total += 1
+            p.nuke_tokens_unspent += 1
+            self.update_nukiest()
+            return "built Nuke"
+
+        # Launch Nuke.
+        if self.phase in ("Actions", "Discard") and p.nuke_tokens_unspent > 0 and random.random() < 0.28:
+            target = self.ai_choose_nuke_target(idx)
+            if target:
+                p.nuke_tokens_unspent -= 1
+                self.apply_nuke_damage(target, idx)
+                return "launched Nuke"
+
+        # Buy spy.
+        if p.can_afford(SPY_COST) and self.spy_deck and random.random() < 0.35:
+            self.buy_spy(idx)
+            return "bought Spy"
+
+        # Trade to complete a useful cost.
+        trade_log = self.ai_trade(idx)
+        if trade_log:
+            return trade_log
+
+        useful = [c for c in p.spy_cards if c in ("Thievery", "Propaganda", "Double Agent", "Pocket Nuke") or (c == "Field Hospital" and any(r.injured_herds.get(idx, 0) for r in self.regions)) or (c == "Blackmail" and any(self.visible_vp(i) > self.visible_vp(idx) for i in range(4)))]
+        if useful and random.random() < .65:
+            for c in useful:
+                if self.play_spy_card(c,idx): return f"played {c}"
+        if self.phase != "Actions": return None
+        # Attack/move.
+        attack = self.ai_choose_move_or_attack(idx)
+        if attack:
+            source, target, count = attack
+            self.move_or_attack(idx, source, target, count)
+            return "moved/attacked"
+
+        return None
+
+    def ai_trade(self, idx):
+        p = self.players[idx]
+        rate = 2 if p.mutation == "Hyper-Intelligent" else TRADE_RATE
+        surplus = [r for r in RESOURCE_TYPES if p.resources[r] >= rate]
+        if not surplus:
+            return None
+        costs = [NUKE_COST, ARMORY_COST, BARN_COST, SPY_COST]
+        give = max(surplus, key=lambda r: p.resources[r])
+        for cost in costs:
+            missing = [r for r, amt in cost.items() if p.resources[r] < amt]
+            if len(missing) == 1 and missing[0] != give:
+                receive = missing[0]
+                p.resources[give] -= rate
+                p.resources[receive] += 1
+                return f"traded {rate}:1"
+        return None
+
+    def ai_choose_move_or_attack(self, idx):
+        candidates = []
+        owned_resources = {r.resource for r in self.controlled_by(idx)}
+        for source in self.controlled_by(idx):
+            herds = min(source.total_herds(idx),sum(self.ready.get(source,[0,0])))
+            if herds <= 0:
+                continue
+            for target in self.movement_targets(source, idx):
+                if target in self.turn_attacked_regions:
+                    continue
+                owner = target.controlling_player()
+                if owner == idx:
+                    continue
+                count = min(5, herds, max(1,source.total_herds(idx)-1))
+                defense = (target.human_token if target.human_revealed else 2) if target.human_token is not None else (target.total_herds(owner) if owner is not None else 0)
+                strength = count * .5 + self.armory_count(idx)
+                score = self.region_value(target) + (3 if target.resource not in owned_resources else 0)
+                score += 2 if owner is not None else 0
+                score += (strength - defense) * 2.5
+                if owner is not None:
+                    score -= self.armory_count(owner) * 1.5
+                if defense == 0 or (owner is None and self.players[idx].mutation=='Adorable'):
+                    score += 3
+                    count = 1
+                candidates.append((score + random.random(), source, target, count))
+        if not candidates:
+            return None
+        _, source, target, count = max(candidates, key=lambda item: item[0])
+        return source, target, count
+
+    def ai_choose_nuke_target(self, idx):
+        targets = []
+        for region in self.regions:
+            if not any(n.controlling_player() == idx for n in self.neighbors(region)):
+                continue
+            controller = region.controlling_player()
+            if controller == idx:
+                continue
+            score = region.human_token or 0
+            if controller is not None:
+                score += region.total_herds(controller) + self.visible_vp(controller)
+            if region.barn_owner is not None or region.armory_owner is not None:
+                score += 2
+            targets.append((score + random.random(), region))
+        if not targets:
+            return None
+        return max(targets, key=lambda x: x[0])[1]
+
+    def enemy_or_human_neighbors(self, region, idx):
+        return [n for n in self.neighbors(region) if n.human_token is not None or (n.controlling_player() is not None and n.controlling_player() != idx)]
+
+    def ai_choose_resource_need(self, idx):
+        p = self.players[idx]
+        # Prefer missing resource for nuke/armory/barn.
+        for cost in [NUKE_COST, ARMORY_COST, BARN_COST, SPY_COST]:
+            missing = [r for r, amt in cost.items() if p.resources[r] < amt]
+            if missing:
+                return random.choice(missing)
+        return random.choice(RESOURCE_TYPES)
+
+    def update_nukiest(self):
+        best_total = max(p.nuke_tokens_total for p in self.players)
+        if best_total <= 0:
+            self.nukiest_owner = None
+            return
+        leaders = [i for i, p in enumerate(self.players) if p.nuke_tokens_total == best_total]
+        if self.nukiest_owner not in leaders:
+            # Award only if sole leader, or first nuke holder if no owner.
+            if len(leaders) == 1:
+                self.nukiest_owner = leaders[0]
+            elif self.nukiest_owner is None:
+                self.nukiest_owner = leaders[0]
+
+    def region_value(self, region):
+        return {"Plutonium": 5, "Weapons": 4, "Brick": 3, "Wood": 3, "Wheat": 2}.get(region.resource, 1)
+
+    @staticmethod
+    def random_terrain():
+        terrain=REGION_TYPES*5; random.shuffle(terrain)
+        return terrain
+
+    def __init__(self, slots, terrain=None):
+        self.players = [Player(species, color, icon, player_name=slots.get(species), is_ai_slot=species not in slots) for species,color,icon in SPECIES]
+        self.turn_number=1; self.current_player_index=0; self.phase='Preparation'; self.game_over=False; self.winner=None
+        self.turn_log=[]; self.last_roll_text='The farms are ready.'; self.status='Prepare your herds.'; self.nukiest_owner=None; self.turn_attacked_regions=set(); self.pending_dice=None
+        self.spy_deck=SPY_DECK_TEMPLATE[:]; random.shuffle(self.spy_deck)
+        self.events=[]; self.nuked_regions=set(); self.ready={}; self.flying_open=False; self.blackmail=None; self.turn_start_owners={}
+        terrain=self.random_terrain() if terrain is None else list(terrain)
+        if sorted(terrain)!=sorted(REGION_TYPES*5): raise ValueError("Invalid terrain layout.")
+        self.regions=[Region(q,r,*kind) for (q,r),kind in zip(((q,r) for r in range(-2,3) for q in range(-2,3)),terrain)]
+        self.region_lookup={(r.q,r.r):r for r in self.regions}
+        self.assign_mutations(); self.place_human_tokens()
+        for i, coord in enumerate(self.starting_coords()):
+            self.place_starting_building_and_herds(i,self.region_lookup[coord])
+            for _ in range(max(0,i-1)): self.players[i].gain(random.choice(RESOURCE_TYPES))
+        self.turn_start_owners={r:r.controlling_player() for r in self.regions}
+        self.add_log('The uprising begins. First to 10 VP wins.')
+
+    def check_winner(self, silent=False):
+        self.update_nukiest()
+        if not self.game_over and not self.events:
+            for i,p in enumerate(self.players):
+                if self.visible_vp(i)>=TARGET_VP:
+                    self.game_over=True; self.winner=i; self.status=f'{p.display_name} wins!'; self.add_log(self.status); break
+        return self.game_over
+
+    def advance_turn(self):
+        if self.check_winner(): return
+        self.current_player.fresh_spies.clear(); self.nuked_regions.clear(); self.flying_open=False; self.ready={}; self.blackmail=None
+        self.turn_start_owners={r:r.controlling_player() for r in self.regions}
+        self.turn_attacked_regions.clear()
+        for r in self.regions: r.attacked_this_turn=False
+        self.current_player_index=(self.current_player_index+1)%len(self.players)
+        if self.current_player_index==0: self.turn_number+=1
+        self.phase='Preparation'; self.pending_dice=None; self.status=f'{self.current_player.display_name}: preparation.'
+
+    def region(self,key):
+        if not isinstance(key,str): raise ValueError('Choose a region.')
+        try: r=self.region_lookup[tuple(map(int,key.split(',')))]
+        except (KeyError,ValueError): raise ValueError('Invalid region.') from None
+        return r
+
+    def finish_production(self, dice, chosen):
+        idx=self.current_player_index
+        lines=['Resource dice: '+' + '.join(dice),'Resolved as: '+' + '.join(chosen)]
+        for i,p in enumerate(self.players):
+            gained={r:0 for r in RESOURCE_TYPES}; own=self.controlled_by(i)
+            for resource in chosen:
+                matching={r for r in own if r.resource==resource}
+                if p.mutation=='Parasitic': matching.update(n for r in own for n in self.neighbors(r) if n.controlling_player() not in (None,i) and n.resource==resource)
+                p.gain(resource,len(matching)); gained[resource]+=len(matching)
+            lines.append(p.species+': '+(', '.join(f'+{n} {r}' for r,n in gained.items() if n) or 'no resources'))
+        for i,p in enumerate(self.players):
+            if i!=idx and p.mutation=='Lucky' and 'Wild' in dice:
+                r=random.choice(RESOURCE_TYPES); n=dice.count('Wild'); p.gain(r,n); lines.append(f'{p.species}: Lucky bonus +{n} {r}.')
+        self.last_roll_text='\n'.join(lines); self.add_log(f'{self.current_player.display_name} produced {" + ".join(chosen)}.')
+        self.pending_dice=None; self.phase='Discard'; self.status='Production complete. Build, trade or end turn.'
+        if dice[0]==dice[1]:
+            for i,p in enumerate(self.players):
+                if p.mutation=='Insecure' and self.nuke_targets(i): self.events.append({'kind':'insecure','idx':i})
+
+    def perform_resource_roll(self,idx):
+        p=self.players[idx]
+        dice=[self.ai_choose_resource_need(idx) for _ in range(2)] if p.mutation=='Lucky' else random.choices(RESOURCE_DIE_FACES,k=2)
+        wild=self.ai_choose_resource_need(idx) if 'Wild' in dice else None
+        self.finish_production(dice,[wild if d=='Wild' else d for d in dice])
+
+    def spy_score(self,idx): return self.visible_vp(idx)-len(self.players[idx].played_spy_vp)
+
+    def eligible_victims(self,idx): return [i for i in range(4) if i!=idx and self.spy_score(i)>self.spy_score(idx)]
+
+    def play_spy_card(self,card,player_idx,target_region=None,resource=None,victim=None,choices=None):
+        p=self.players[player_idx]; eligible=self.eligible_victims(player_idx)
+        if not self.spy_ready(player_idx,card) or card not in SPY_CARD_LIBRARY or card=='Hacking': return False
+        if card=='Pocket Nuke':
+            target_region=target_region or self.ai_choose_nuke_target(player_idx)
+            if target_region not in self.nuke_targets(player_idx): return False
+        if card=='Blackmail':
+            if not eligible or (victim is not None and victim not in eligible): return False
+            v=victim if victim is not None else max(eligible,key=self.spy_score); other=self.players[v]
+            if choices is None:
+                if not p.is_ai_slot: return False
+                choices=[r for r in RESOURCE_TYPES for _ in range(other.resources[r])][:3]
+            if not isinstance(choices,list) or len(choices)>3 or any(r not in RESOURCE_TYPES for r in choices) or any(choices.count(r)>other.resources[r] for r in RESOURCE_TYPES): return False
+        if card=='Thievery':
+            if resource is None and isinstance(choices,list) and len(choices)==3 and len(set(choices))==1: resource=choices[0]
+            if resource is None and p.is_ai_slot: resource=self.ai_choose_resource_need(player_idx)
+            if resource not in RESOURCE_TYPES: return False
+        if card=='Propaganda':
+            if resource is None and p.is_ai_slot: resource=self.ai_choose_resource_need(player_idx)
+            if resource not in RESOURCE_TYPES: return False
+        self.consume_spy(player_idx,card)
+        if card in VP_CARDS: p.played_spy_vp.append(card)
+        elif card=='Thievery': p.gain(resource,3)
+        elif card=='Propaganda':
+            for i,o in enumerate(self.players):
+                if i!=player_idx and o.resources[resource]>0: o.resources[resource]-=1; p.gain(resource)
+        elif card=='Double Agent':
+            for i in eligible:
+                for _ in range(2): self.steal_random_resource(i,player_idx)
+        elif card=='Blackmail':
+            for r in choices: other.resources[r]-=1; p.gain(r)
+            self.blackmail=None
+        elif card=='Field Hospital': self.heal_hospital(player_idx)
+        elif card=='Pocket Nuke': self.strike(target_region,player_idx,True)
+        self.add_log(f'{p.display_name} played {card}.'); return True
+
+    def exchange_spy(self,idx,card):
+        p=self.players[idx]
+        if (p.mutation,card) not in [('Radioactive','Hacking'),('Regenerative','Field Hospital')] or card not in p.spy_cards or not self.spy_deck: return False
+        self.consume_spy(idx,card); c=self.spy_deck.pop(); p.spy_cards.append(c); p.fresh_spies.append(c); return True
+
+    def ai_step(self):
+        if self.game_over: return
+        if self.events:
+            if self.players[self.events[-1]["idx"]].is_ai_slot: self.auto_event(); self.check_winner()
+            return
+        if not self.current_player.is_ai_slot: return
+        idx=self.current_player_index
+        if self.blackmail:
+            _,v=self.blackmail; self.play_spy_card('Blackmail',idx,victim=v); self.blackmail=None
+        if self.phase=='Preparation': self.perform_preparation(idx); self.phase='Actions'; self.status=f'{self.current_player.display_name} prepared.'
+        elif self.phase=='Actions':
+            if self.flying_open:
+                own=self.controlled_by(idx)
+                if len(own)>1:
+                    target=max(own,key=lambda r:len(self.enemy_or_human_neighbors(r,idx)))
+                    for src in own:
+                        if src is not target and not self.enemy_or_human_neighbors(src,idx) and src.total_herds(idx)>1: self.redistrib(idx,src,target,src.total_herds(idx)-1)
+                self.flying_open=False
+            for _ in range(4):
+                action=self.ai_take_action(idx)
+                if action: self.add_log(f'{self.current_player.display_name}: {action}.')
+                if self.check_winner() or self.events: return
+            self.perform_resource_roll(idx)
+        elif self.phase=='Discard':
+            for _ in range(2):
+                action=self.ai_take_action(idx)
+                if action: self.add_log(f'{self.current_player.display_name}: {action}.')
+                if self.check_winner() or self.events: return
+            p=self.current_player
+            while p.total_resources()>HAND_LIMIT: p.resources[max(RESOURCE_TYPES,key=lambda r:p.resources[r])]-=1
+            self.advance_turn()
+        self.check_winner()
+
+    def action(self,idx,action,data):
+        def require(condition,msg):
+            if not condition: raise ValueError(msg)
+        require(not self.game_over,'Match is over.')
+        if self.events:
+            require(action=='react' and idx==self.events[-1]['idx'] and not self.players[idx].is_ai_slot,'A reaction is pending.')
+            self.resolve_event(idx,data); self.check_winner(); return
+        require(idx==self.current_player_index and not self.current_player.is_ai_slot,'It is not your turn.')
+        p=self.current_player
+        if self.pending_dice is not None:
+            require(action=='resolve_wild','Resolve the Wild dice first.')
+            choices=data.get('choices'); dice=self.pending_dice
+            require(isinstance(choices,list) and len(choices)==dice.count('Wild') and all(x in RESOURCE_TYPES for x in choices),'Choose one resource for each Wild die.')
+            require(dice.count('Wild')!=2 or choices[0]==choices[1],'Double Wild must produce the same resource twice.')
+            it=iter(choices); self.finish_production(dice,[next(it) if x=='Wild' else x for x in dice]); self.check_winner(); return
+        require(action in ACTION_PHASES and self.phase in ACTION_PHASES[action] or action=='exchange_spy' and self.phase in ('Actions','Discard'),'Action unavailable in this phase.')
+        if action=='redistribute':
+            require(self.redistrib(idx,self.region(data.get('source')),self.region(data.get('target')),data.get('count')),'Redistribution is only available before other actions in controlled territory.'); return
+        if self.blackmail is not None:
+            require(action=='play_spy' and data.get('card')=='Blackmail','Finish the revealed Blackmail card first.')
+        if action=='blackmail_reveal':
+            v=data.get('victim'); require(type(v) is int and v in self.eligible_victims(idx) and self.spy_ready(idx,'Blackmail'),'Invalid Blackmail target.')
+            self.blackmail=(idx,v); return
+        if action=='prepare': self.perform_preparation(idx); self.phase='Actions'; self.status='Herds recruited. Choose an action.'
+        elif action=='roll_resources':
+            if p.mutation=='Lucky':
+                dice=data.get('choices'); require(isinstance(dice,list) and len(dice)==2 and all(x in RESOURCE_TYPES for x in dice),'Choose both Lucky resources.')
+            else: dice=random.choices(RESOURCE_DIE_FACES,k=2)
+            if 'Wild' in dice: self.pending_dice=dice; self.status='Choose the Wild resource results.'
+            else: self.finish_production(dice,dice)
+        elif action=='end_turn':
+            discard=data.get('discards',[]); need=max(0,p.total_resources()-HAND_LIMIT)
+            require(isinstance(discard,list) and len(discard)==need and all(x in RESOURCE_TYPES for x in discard),'Discard down to seven resources.')
+            require(all(discard.count(r)<=p.resources[r] for r in RESOURCE_TYPES),'Not enough resources to discard.')
+            for r in discard: p.resources[r]-=1
+            self.advance_turn(); return
+        elif action=='move':
+            source=self.region(data.get('source')); target=self.region(data.get('target')); count=data.get('count')
+            require(type(count) is int and 1<=count<=source.total_herds(idx),'Invalid herd count.')
+            require(self.move_or_attack(idx,source,target,count),'Invalid target or already attacked this turn.'); self.status='Movement/combat resolved.'
+        elif action in ('heal','build_barn','build_armory','launch_nuke'):
+            r=self.region(data.get('region'))
+            if action=='heal':
+                h,n=self.ready.get(r,[0,0]); require(n>0 and r.heal_herd(idx),'No unused injured herd here.'); self.ready[r]=[h,n-1]; self.status='One herd healed.'
+            elif action=='build_barn':
+                require(r.controlling_player()==idx and r.barn_owner is None and r.armory_owner is None and self.barn_count(idx)<MAX_BARNS_PER_PLAYER and p.can_afford(BARN_COST),'Barn requirements not met.')
+                require(p.pay(BARN_COST,data.get('payment')),'Invalid payment.'); r.barn_owner=idx; self.status='Barn constructed.'
+            elif action=='build_armory':
+                require(r.barn_owner==idx and self.armory_count(idx)<MAX_ARMORIES_PER_PLAYER and p.can_afford(ARMORY_COST),'Armory requirements not met.')
+                require(p.pay(ARMORY_COST,data.get('payment')),'Invalid payment.'); r.barn_owner=None; r.armory_owner=idx; self.status='Armory constructed.'
+            else:
+                require(p.nuke_tokens_unspent>0 and any(n.controlling_player()==idx for n in self.neighbors(r)),'Nuke must target a region adjacent to your territory.')
+                p.nuke_tokens_unspent-=1; self.apply_nuke_damage(r,idx); self.status='Nuke launched.'
+        elif action=='buy_spy':
+            require(self.buy_spy(idx,data.get('payment')),'Cannot buy a Spy or invalid payment.'); self.status='Spy card purchased.'
+        elif action=='build_nuke':
+            require(self.nuke_supply()>0 and p.pay(NUKE_COST,data.get('payment')),'Cannot afford a Nuke, invalid payment or supply exhausted.'); p.nuke_tokens_total+=1; p.nuke_tokens_unspent+=1; self.status='Nuke constructed.'
+        elif action=='trade':
+            give=data.get('give'); receive=data.get('receive'); rate=2 if p.mutation=='Hyper-Intelligent' else TRADE_RATE
+            require(give in RESOURCE_TYPES and receive in RESOURCE_TYPES and give!=receive and p.resources[give]>=rate,'Invalid trade.')
+            p.resources[give]-=rate; p.gain(receive); self.status=f'Traded {rate} {give} for {receive}.'
+        elif action=='play_spy':
+            card=data.get('card'); require(card in p.spy_cards,'Card not in your hand.'); kw={}
+            if card=='Pocket Nuke': kw['target_region']=self.region(data.get('region'))
+            if card=='Propaganda': require(data.get('resource') in RESOURCE_TYPES,'Choose a resource.'); kw['resource']=data['resource']
+            if card=='Thievery':
+                require(data.get('resource') in RESOURCE_TYPES,'Choose one resource type.'); kw['resource']=data['resource']
+            if card=='Blackmail':
+                v=data.get('victim'); require(type(v) is int and self.blackmail==(idx,v),'Reveal a higher-VP rival first.'); kw['victim']=v; kw['choices']=data.get('choices'); require(isinstance(kw['choices'],list),'Select the resources to steal.')
+            require(self.play_spy_card(card,idx,**kw),'No eligible target.'); self.status=f'Played {card}.'
+        elif action=='exchange_spy': require(self.exchange_spy(idx,data.get('card')),'Exchange unavailable.')
+        if action!='prepare': self.flying_open=False
+        self.check_winner()
+
+    def snapshot(self,viewer):
+        players=[]
+        for i,p in enumerate(self.players):
+            players.append(dict(species=p.species,color=p.color,name=p.player_name if not p.is_ai_slot else 'AI',ai=p.is_ai_slot,mutation=p.mutation,vp=self.visible_vp(i),herds=self.total_herds(i),buildings=self.building_count(i),resource_count=p.total_resources(),spy_count=len(p.spy_cards),spy_score=self.spy_score(i),ready_spies=[c for c in dict.fromkeys(p.spy_cards) if self.spy_ready(i,c)] if i==viewer else None,nukes=p.nuke_tokens_unspent,nuke_total=p.nuke_tokens_total,resources=p.resources.copy() if i==viewer else None,spies=p.spy_cards[:] if i==viewer else None))
+        regions=[dict(id=f'{r.q},{r.r}',q=r.q,r=r.r,terrain=r.region_type,resource=r.resource,owner=r.controlling_player(),humans=(r.human_token if r.human_revealed or (viewer is not None and r.controlling_player()==viewer and self.players[viewer].mutation=='Adorable') else '?') if r.human_token is not None else None,healthy=r.healthy_herds.copy(),injured=r.injured_herds.copy(),barn=r.barn_owner,armory=r.armory_owner,turmoil=r.turmoil,attacked=r.attacked_this_turn,ready=sum(self.ready.get(r,[0,0])) if viewer==self.current_player_index else 0,ready_injured=self.ready.get(r,[0,0])[1] if viewer==self.current_player_index else 0,nuked=r in self.nuked_regions) for r in self.regions]
+        event=None
+        if self.events:
+            e=self.events[-1]; event={'kind':e['kind'],'idx':e['idx']}
+            if viewer==e['idx']:
+                event.update(region=f"{e['region'].q},{e['region'].r}" if 'region' in e else None,pocket=e.get('pocket',False),targets=[f'{r.q},{r.r}' for r in self.event_options(e)],hack=self.spy_ready(viewer,'Hacking'),pocket_ready=self.spy_ready(viewer,'Pocket Nuke'))
+        blackmail=None
+        if self.blackmail and self.blackmail[0]==viewer:
+            v=self.blackmail[1]; blackmail={'victim':v,'resources':self.players[v].resources.copy()}
+        return dict(nuke_supply=self.nuke_supply(),event=event,blackmail=blackmail,flying=self.flying_open,players=players,regions=regions,turn=self.turn_number,current=self.current_player_index,phase=self.phase,over=self.game_over,winner=self.winner,nukiest=self.nukiest_owner,roll=self.last_roll_text,log=self.turn_log[-35:],status=self.status,deck_count=len(self.spy_deck),pending=self.pending_dice)

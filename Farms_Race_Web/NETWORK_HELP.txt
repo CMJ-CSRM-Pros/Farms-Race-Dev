@@ -1,0 +1,23 @@
+FARMS RACE 8.4 | NETWORK CONNECTION CHECK
+
+1. Start START_HOST.bat and keep the console open. It should say Listening: 0.0.0.0:8080.
+2. On the host, open http://127.0.0.1:8080/ and sign in. Choose Network in the top bar.
+3. Share the RECOMMENDED full http://...:8080/ address, including port. If your friends use a different adapter (e.g. a private VPN), use its address instead. Never share 127.0.0.1 with another computer.
+4. On a guest device on the same Wi-Fi/Ethernet network, open the connection-test URL ending in /health. If that page loads, the network path works; click Open game. If it does not, continue below.
+5. On Windows run ipconfig and check the actual IPv4 address of the active Wi-Fi or Ethernet adapter. Ignore 169.254.x.x and virtual host-only adapters unless intentionally using them. Confirm the guest is on the same LAN, not a guest Wi-Fi with client isolation.
+6. On the host, check Settings > Network & internet > Wi-Fi/Ethernet > network profile. Only mark a trusted home network Private. Do not change a public/work network without authorization.
+7. Optional: right-click ALLOW_PRIVATE_LAN.bat > Run as administrator and type YES. This creates an inbound TCP 8080 rule restricted to Private profile and LocalSubnet; it does not disable the firewall. For another port run the helper with that port from an elevated terminal. Group policy, explicit block rules and security software can still prevent connections.
+8. From another Windows PC, test (replace IP):
+   Test-NetConnection 192.168.1.42 -Port 8080
+   TcpTestSucceeded=True means the TCP connection works. False indicates an address, routing, firewall or network isolation problem.
+9. On the host, verify the listener:
+   Get-NetTCPConnection -LocalPort 8080 -State Listen
+   It should list 0.0.0.0 (all IPv4 interfaces) unless you chose a specific bind.
+10. If typing only the IP address, the browser defaults to port 80 (or HTTPS 443). The game defaults to 8080: use the complete HTTP URL. To intentionally use port 80, run START_HOST.bat 80 and allow port 80 instead, if it is free and permitted. Do not expose the plain HTTP LAN server publicly.
+
+Manual firewall rule in administrator PowerShell (optional):
+New-NetFirewallRule -DisplayName "Farms Race private LAN TCP 8080" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8080 -Profile Private -RemoteAddress LocalSubnet
+Remove it when finished if desired:
+Remove-NetFirewallRule -DisplayName "Farms Race private LAN TCP 8080"
+
+Internet/remote play: use START_REMOTE.bat with cloudflared installed, or see REMOTE_HOSTING.md for advanced HTTPS modes. Do not forward the default plain HTTP LAN port to the internet.

@@ -1,0 +1,68 @@
+"""V8.5 map locking and recovery tests; no external Cloudflare needed."""
+import json, threading, time, unittest, urllib.request, urllib.error
+from unittest.mock import patch
+from collections import Counter
+import server, tunnel_supervisor as ts
+from remote_host import Gate
+
+class LobbyTests(unittest.TestCase):
+    def setUp(self):
+        server.ROOM=server.Room(); self.room=server.ROOM
+        self.room.mode='tunnel'; self.room.secure=True; self.room.gate=Gate('private-room-password')
+        self.room.public_url='https://first.trycloudflare.com/'; self.room.tunnel_status='online'
+        self.srv=server.GameServer(('127.0.0.1',0),server.Handler)
+        self.thread=threading.Thread(target=self.srv.serve_forever,daemon=True); self.thread.start()
+        self.base='http://127.0.0.1:'+str(self.srv.server_address[1])
+        self.client=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    def tearDown(self):
+        self.srv.shutdown(); self.srv.server_close(); self.thread.join()
+    def req(self,path,data=None,cookie=None):
+        headers={'Content-Type':'application/json','Origin':self.room.public_url.rstrip('/')}
+        if cookie: headers['Cookie']=cookie
+        r=urllib.request.Request(self.base+'/api/'+path,data=None if data is None else json.dumps(data).encode(),headers=headers)
+        with self.client.open(r,timeout=4) as f: return json.load(f),f.headers.get('Set-Cookie','').split(';')[0]
+    def join(self,name,**extra):
+        return self.req('join',dict(name=name,password='private-room-password',**extra))
+    def test_preview_and_lock(self):
+        host,hc=self.join('Host',host_code=self.room.host_code); guest,gc=self.join('Guest')
+        self.assertEqual(host['map_preview'],guest['map_preview'])
+        self.assertEqual(set(Counter(x['resource'] for x in host['map_preview']).values()),{5})
+        self.assertEqual(sum(x['start'] is not None for x in host['map_preview']),4)
+        with self.assertRaises(urllib.error.HTTPError): self.req('randomize_map',{},gc)
+        new,_=self.req('randomize_map',{},hc); self.assertNotEqual(new['map_preview'],host['map_preview'])
+        self.assertEqual(self.req('state',cookie=gc)[0]['map_preview'],new['map_preview'])
+        self.req('claim',{'species':'Cows'},hc); self.req('claim',{'species':'Sheep'},gc)
+        game,_=self.req('start',{},hc)
+        self.assertEqual([(r['q'],r['r'],r['resource']) for r in game['game']['regions']],[(r['q'],r['r'],r['resource']) for r in new['map_preview']])
+        with self.assertRaises(urllib.error.HTTPError): self.req('randomize_map',{},hc)
+        anon,_=self.req('state'); self.assertNotIn('map_preview',anon); self.assertNotIn('recovery_code',anon)
+    def test_recover_across_changed_origin(self):
+        h,hc=self.join('Host',host_code=self.room.host_code); g,gc=self.join('Guest')
+        self.assertNotEqual(h['recovery_code'],g['recovery_code'])
+        self.req('claim',{'species':'Cows'},hc); self.req('claim',{'species':'Sheep'},gc); self.req('start',{},hc)
+        game=self.room.game; self.room.public_url='https://replacement.trycloudflare.com/'
+        with self.assertRaises(urllib.error.HTTPError): self.join('Guest',recovery_code='not-the-code')
+        with self.assertRaises(urllib.error.HTTPError): self.req('join',{'name':'Guest','password':'bad','recovery_code':g['recovery_code']})
+        new,nc=self.join('Guest',recovery_code=g['recovery_code']); self.assertEqual(new['me'],1); self.assertFalse(new['host']); self.assertEqual(nc,gc)
+        new,_=self.join('Host',recovery_code=h['recovery_code']); self.assertTrue(new['host']); self.assertEqual(new['me'],0)
+        self.assertIs(self.room.game,game); self.assertEqual(len(self.room.sessions),2)
+
+class SupervisorTests(unittest.TestCase):
+    def test_restart_republishes_without_stopping_game(self):
+        class Proc:
+            def __init__(self,dead=False): self.dead=dead
+            def poll(self): return 1 if self.dead else None
+        first,second=Proc(),Proc(); updates=[]; published=[]
+        class FastEvent:
+            def __init__(self): self.done=False
+            def is_set(self): return self.done
+            def set(self): self.done=True
+            def wait(self,seconds):
+                if published==['https://one.trycloudflare.com/']: first.dead=True
+                if len(published)==2: self.done=True
+                return self.done
+        def pub(url): published.append(url); return True
+        sup=ts.TunnelSupervisor(8080,lambda u,s:updates.append((u,s)),pub,False); sup.stop=FastEvent()
+        with patch.object(ts,'start_tunnel',side_effect=[(first,'https://one.trycloudflare.com/'),(second,'https://two.trycloudflare.com/')]),patch.object(ts,'stop_tunnel'),patch.object(ts,'probe',return_value=True): sup.run()
+        self.assertEqual(published,['https://one.trycloudflare.com/','https://two.trycloudflare.com/'])
+        self.assertIn((None,'reconnecting'),updates); self.assertIn(('https://two.trycloudflare.com/','online'),updates)
