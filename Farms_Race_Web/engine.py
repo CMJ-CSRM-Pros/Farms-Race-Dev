@@ -1256,4 +1256,8 @@ class Game:
         blackmail=None
         if self.blackmail and self.blackmail[0]==viewer:
             v=self.blackmail[1]; blackmail={'victim':v,'resources':self.players[v].resources.copy()}
+<<<<<<< HEAD
         return dict(setup=self.setup_snapshot(),turn_order_mode=self.turn_order_mode,turn_order=self.turn_order[:],turn_order_rolls=self.turn_order_rolls,round_roll=self.round_roll_snapshot(),battle=self.battle_reports.get(viewer) if viewer is not None else self.last_battle,nuke_supply=self.nuke_supply(),event=event,blackmail=blackmail,flying=self.flying_open,players=players,regions=regions,turn=self.turn_number,current=self.current_player_index,phase=self.phase,over=self.game_over,winner=self.winner,nukiest=self.nukiest_owner,roll=self.last_roll_text,log=self.turn_log[-35:],status=self.status,deck_count=len(self.spy_deck),pending=self.pending_dice)
+=======
+        return dict(setup=self.setup_snapshot(),battle=self.battle_reports.get(viewer) if viewer is not None else self.last_battle,nuke_supply=self.nuke_supply(),event=event,blackmail=blackmail,flying=self.flying_open,players=players,regions=regions,turn=self.turn_number,current=self.current_player_index,phase=self.phase,over=self.game_over,winner=self.winner,nukiest=self.nukiest_owner,roll=self.last_roll_text,log=self.turn_log[-35:],status=self.status,deck_count=len(self.spy_deck),pending=self.pending_dice)
+>>>>>>> a3923758ded46101fac1c4616c05d6ecf7805775

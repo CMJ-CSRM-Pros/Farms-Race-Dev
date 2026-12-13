@@ -9,7 +9,11 @@ from http.cookies import SimpleCookie
 from engine import TURN_ORDER_MODES, Game, SPECIES, RESOURCE_TYPES, SPY_CARD_LIBRARY, MUTATION_CARD_LIBRARY, BARN_COST, ARMORY_COST, SPY_COST, NUKE_COST
 
 WEB=Path(__file__).resolve().parent/'web'
+<<<<<<< HEAD
 VERSION="8.9"
+=======
+VERSION="8.8"
+>>>>>>> a3923758ded46101fac1c4616c05d6ecf7805775
 
 # Cloudflare Pages project name and its assigned public hostname are distinct.
 PAGES_PROJECT = os.environ.get("FARMS_PAGES_PROJECT", "brendan-sandbox-a")
