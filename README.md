@@ -190,7 +190,9 @@ Be the first faction to reach **10 victory points (VP)**. The four factions are 
 
 ### Lobby and map generation
 
-Join the room, claim an available animal faction, and wait for the host. The host can randomize the map repeatedly before starting setup. Every generated board has 25 hex regions, five of each resource type. All connected players see the selected preview, and the exact selected terrain arrangement is used in the match. Hidden defenders and mutations are assigned separately.
+Join the room, claim an available animal faction, and wait for the host. Default rules use the default map shape, fixed faction turn order, one mutation per faction, active battle timeouts, and Normal AI. The host can enable **Advanced game setup** to change the map, turn order, battle response timing, mutations, and AI difficulty. Disabling it resets these options and generates a new default-shape map. Every board has 25 hex regions, five of each resource type. All connected players see the selected preview, and the exact selected terrain arrangement is used in the match. Hidden defenders and mutations are assigned separately.
+
+AI difficulty applies to all AI factions, including takeovers. Normal preserves the existing tactical scoring; Easy chooses randomly among available moves and attacks; Hard commits larger forces and avoids attacks against stronger estimated defenses. These levels change tactical decisions, not dice or resources.
 
 ### Starting corner draft
 
@@ -200,7 +202,7 @@ Each faction starts with a barn and two healthy herds by default. Blue-Blooded s
 
 ### Turn-order settings (V8.9)
 
-The host selects the mode before setup begins. All modes use the same initial dice-based corner draft.
+With Advanced game setup enabled, the host selects the mode before setup begins. All modes use the same initial dice-based corner draft.
 
 | Mode | First round | Following rounds |
 | --- | --- | --- |
@@ -208,7 +210,7 @@ The host selects the mode before setup begins. All modes use the same initial di
 | Beginning dice roll (`initial`) | Lowest initial roll first, ties resolved by rerolls | Same dice-determined order for the entire match |
 | Reroll every round (`each_round`) | Initial corner-draft order | New initiative rolls after all four factions have acted |
 
-The turn-order tracker displays the current and upcoming factions. In reroll mode, everyone completes exactly one turn before the next initiative phase. Normal actions pause during initiative; AI rolls automatically, and only tied factions reroll. See the known public-proxy compatibility issue in Troubleshooting.
+The turn-order tracker displays the current and upcoming factions. In reroll mode, everyone completes exactly one turn before the next initiative phase. Normal actions pause during initiative; AI rolls automatically, and only tied factions reroll.
 
 ### Turn sequence
 
@@ -408,17 +410,9 @@ Error 1033 indicates Cloudflare cannot find a healthy tunnel connector. It may o
 5. If the temporary tunnel works but Pages does not, check `wrangler.cmd whoami`, the configured project and URL, production deployment status and Functions quota.
 6. If the site still redirects to an expired tunnel from an older release, use the offline publisher when no match is running, then start the current host and refresh after verification.
 
-### V8.9 turn-order setting fails on the permanent site
+### Advanced settings fail on the permanent site
 
-**Known compatibility issue identified in the V8.9 source:** the new server endpoint `POST /api/turn_order` is absent from the existing `pages_worker.mjs` proxy allowlist. The V8.9 overwrite patch updates the backend and UI, but does not replace this Worker template. The setting can work in LAN/direct tunnel play while returning an unknown-route error on the permanent Pages site.
-
-To correct it, open `pages_worker.mjs` and add `'/api/turn_order'` to the `postRoutes` set. The corrected line should read:
-
-```javascript
-const postRoutes = new Set(['/api/join','/api/claim','/api/start','/api/reset','/api/takeover','/api/action','/api/randomize_map','/api/turn_order']);
-```
-
-Save and restart public hosting outside an active match so the publisher regenerates `_worker.js` and deploys it. Confirm both dice-based modes can be selected on the permanent site. Keep the endpoint allowlist and host permission checks in place; do not replace them with an unrestricted proxy. This README documents the fix but does not modify the distributed game files.
+Older Pages deployments may not allow the newer setup endpoints. Restart public hosting outside an active match to publish the current Worker and client, then retry. The Worker retains an explicit route allowlist and the server enforces host permissions.
 
 ### LAN guests cannot connect
 
@@ -518,7 +512,8 @@ All JSON POST actions require the appropriate session and server-side validation
 | POST | `/api/join` | Join or recover session |
 | POST | `/api/claim` | Choose or release a faction |
 | POST | `/api/randomize_map` | Host-only map generation before setup |
-| POST | `/api/turn_order` | Host-only lobby turn-order selection (requires Worker allowlist update for Pages) |
+| POST | `/api/advanced_settings`, `/api/ai_difficulty` | Host-only advanced setup and AI difficulty |
+| POST | `/api/redesign_map`, `/api/turn_order`, `/api/battle_wait`, `/api/mutation_settings` | Host-only advanced match settings |
 | POST | `/api/start` | Host-only match setup |
 | POST | `/api/reset` | Host-only return to lobby |
 | POST | `/api/takeover` | Host-only transfer of faction to AI |
@@ -557,7 +552,7 @@ The desktop save/load feature has not been ported to the web edition. V8.6 repla
 - Ordinary combat damage allocation and some mutation/reaction behavior are automated digital adaptations. Initial mutations are random, non-VP card multiplicities are project-specific, and Deluxe expansion cards are not implemented.
 - Player-to-player trading, persistent accounts, public matchmaking and persistent match storage are not implemented. Supply trading is supported.
 - Full cross-platform/mobile visual testing and live external Cloudflare deployment testing remain incomplete.
-- V8.9 requires the proxy allowlist correction described above for remote turn-order selection.
+- Older Pages deployments must be republished to use the current advanced settings.
 
 ### Possible next steps
 

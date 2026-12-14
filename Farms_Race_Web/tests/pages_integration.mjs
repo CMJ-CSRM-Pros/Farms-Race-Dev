@@ -24,6 +24,9 @@ assert.equal(hr.status,200); assert.equal(h.host,true); assert.match(hr.headers.
 let [gr,g]=await req('join',{name:'Guest',password:'private-room-password'});
 assert.equal(g.host,false);const hc=cookie(hr),gc=cookie(gr);
 await req('claim',{species:'Cows'},hc);await req('claim',{species:'Sheep'},gc);
+for(const [path,data] of [['advanced_settings',{enabled:true}],['ai_difficulty',{difficulty:'hard'}],['battle_wait',{mode:'passive'}],['mutation_settings',{enabled:false,count:2,allow_duplicates:false,double_switch:false}],['redesign_map',{}]]) {
+  const [response]=await req(path,data,hc);assert.equal(response.status,200,path);
+}
 let [sr,s]=await req('start',{},hc);assert.equal(sr.status,200); assert.ok(s.game);
 const before=s.game;let n=calls;
 let [bad]=await req('reset',{},hc,'https://evil.test');assert.equal(bad.status,403);assert.equal(calls,n);

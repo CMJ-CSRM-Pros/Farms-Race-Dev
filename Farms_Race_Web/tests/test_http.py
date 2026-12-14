@@ -14,6 +14,8 @@ class HTTPTests(unittest.TestCase):
    self.assertTrue(req(a,'/api/join',{'name':'Host'})['host']);self.assertFalse(req(b,'/api/join',{'name':'Guest'})['host'])
    req(a,'/api/claim',{'species':'Cows'});req(b,'/api/claim',{'species':'Sheep'})
    with self.assertRaises(urllib.error.HTTPError): req(b,'/api/start',{})
+   with self.assertRaises(urllib.error.HTTPError): req(a,'/api/battle_wait',{'mode':'passive'})
+   req(a,'/api/advanced_settings',{'enabled':True})
    settings=req(a,'/api/battle_wait',{'mode':'passive'});self.assertEqual(settings['battle_wait_mode'],'passive')
    s=req(a,'/api/start',{});self.assertEqual(len(s['game']['regions']),25);self.assertEqual(server.ROOM.game.battle_wait_mode,'passive')
    for _ in range(24):

@@ -36,6 +36,7 @@ class LobbyTests(unittest.TestCase):
         randomized=[REGION_TYPES[(i+1)%len(REGION_TYPES)] for i in range(25)]
         with self.assertRaises(urllib.error.HTTPError): self.req('randomize_map',{},gc)
         with self.assertRaises(urllib.error.HTTPError): self.req('redesign_map',{},gc)
+        self.req('advanced_settings',{'enabled':True},hc)
         with patch.object(server.Game,'random_terrain',return_value=randomized):
             resources,_=self.req('randomize_map',{},hc)
         self.assertEqual(resources['map_shape_index'],host['map_shape_index'])
@@ -74,6 +75,7 @@ class LobbyTests(unittest.TestCase):
         host,hc=self.join('Host',host_code=self.room.host_code);guest,gc=self.join('Guest')
         settings={'enabled':True,'count':2,'allow_duplicates':False,'double_switch':True}
         with self.assertRaises(urllib.error.HTTPError):self.req('mutation_settings',settings,gc)
+        self.req('advanced_settings',{'enabled':True},hc)
         with self.assertRaises(urllib.error.HTTPError):self.req('mutation_settings',{**settings,'count':3},hc)
         updated,_=self.req('mutation_settings',settings,hc)
         self.assertTrue(updated['mutation_enabled'])
@@ -86,6 +88,32 @@ class LobbyTests(unittest.TestCase):
         self.assertEqual(started['game']['setup']['stage'],'roll')
         self.assertEqual(self.room.game.setup['roll_size'],2)
         with self.assertRaises(urllib.error.HTTPError):self.req('mutation_settings',settings,hc)
+    def test_advanced_setup_host_gate_and_default_reset(self):
+        host,hc=self.join('Host',host_code=self.room.host_code);guest,gc=self.join('Guest')
+        self.assertFalse(host['advanced_enabled'])
+        with self.assertRaises(urllib.error.HTTPError):self.req('advanced_settings',{'enabled':True},gc)
+        with self.assertRaises(urllib.error.HTTPError):self.req('ai_difficulty',{'difficulty':'hard'},hc)
+        self.req('advanced_settings',{'enabled':True},hc)
+        with self.assertRaises(urllib.error.HTTPError):self.req('ai_difficulty',{'difficulty':'invalid'},hc)
+        self.req('ai_difficulty',{'difficulty':'hard'},hc)
+        self.req('turn_order',{'mode':'initial'},hc)
+        self.req('battle_wait',{'mode':'passive'},hc)
+        self.req('redesign_map',{},hc)
+        state,_=self.req('advanced_settings',{'enabled':False},hc)
+        self.assertFalse(state['advanced_enabled'])
+        self.assertEqual((state['ai_difficulty'],state['turn_order_mode'],state['battle_wait_mode'],state['map_shape_index']),('normal','default','active',0))
+        self.req('claim',{'species':'Cows'},hc)
+        self.req('start',{},hc)
+        self.assertEqual(self.room.game.ai_difficulty,'normal')
+        self.assertEqual(self.room.game.mutation_count,1)
+        with self.assertRaises(urllib.error.HTTPError):self.req('advanced_settings',{'enabled':True},hc)
+    def test_ai_difficulty_reaches_match(self):
+        _,hc=self.join('Host',host_code=self.room.host_code)
+        self.req('advanced_settings',{'enabled':True},hc)
+        self.req('ai_difficulty',{'difficulty':'hard'},hc)
+        self.req('claim',{'species':'Cows'},hc)
+        self.req('start',{},hc)
+        self.assertEqual(self.room.game.ai_difficulty,'hard')
     def test_recover_across_changed_origin(self):
         h,hc=self.join('Host',host_code=self.room.host_code); g,gc=self.join('Guest')
         self.assertNotEqual(h['recovery_code'],g['recovery_code'])

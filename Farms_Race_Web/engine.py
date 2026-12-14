@@ -526,8 +526,8 @@ class Game:
     def begin_battle(self, a, region, d, origin, source_allocations=None):
         origins=source_allocations or ([(origin,0,0)] if origin is not None else [])
         self.battle_context=dict(attacker=a, region=region, defender=d, origin=origin, origins=origins, round=0, regen_used=set(), exchanges=[], stage='resolving', ready={}, deadline=None)
-        self.battle_context['properties_before']=self.battle_property_snapshots(self.battle_context)
         region.battle_active=True; region.battle_defender=d
+        self.battle_context['properties_before']=self.battle_property_snapshots(self.battle_context)
 
     def battle_property_snapshots(self, context):
         target=context['region']; regions=[target]+[source for source,_,_ in context['origins']]; seen=set(); snapshots=[]
@@ -538,7 +538,8 @@ class Game:
             snapshots.append(dict(id=f'{region.q},{region.r}',q=region.q,r=region.r,target=region is target,
                 terrain=region.region_type,resource=region.resource,owner=region.controlling_player(),
                 healthy=region.healthy_herds.copy(),injured=region.injured_herds.copy(),
-                humans=region.human_token,barn=region.barn_owner,armory=region.armory_owner,turmoil=region.turmoil))
+                humans=(region.human_token if region is target or region.human_revealed else '?') if region.human_token is not None else None,
+                barn=region.barn_owner,armory=region.armory_owner,turmoil=region.turmoil))
         return snapshots
 
     def resolve_combat(self, attacker_idx, region, defender_idx, origin_region=None, source_allocations=None):
@@ -1148,10 +1149,17 @@ class Game:
                 if defense == 0 or (owner is None and self.players[idx].has_mutation('Adorable')):
                     score += 3
                     count = 1
+                elif self.ai_difficulty == 'hard':
+                    count = min(herds, max(1, source.total_herds(idx)-1))
+                    opposing_bonus = self.armory_count(owner) if owner is not None else 0
+                    defense = (target.total_herds(owner) if owner is not None else 0) + ((target.human_token if target.human_revealed else 2) if target.human_token is not None else 0)
+                    if count + 2*self.armory_count(idx) < defense + 2*opposing_bonus:
+                        continue
+                    score += 2*(count*.5+self.armory_count(idx)-defense*.5-opposing_bonus)
                 candidates.append((score + random.random(), source, target, count))
         if not candidates:
             return None
-        _, source, target, count = max(candidates, key=lambda item: item[0])
+        _, source, target, count = random.choice(candidates) if self.ai_difficulty == 'easy' else max(candidates, key=lambda item: item[0])
         return source, target, count
 
     def ai_choose_nuke_target(self, idx):
@@ -1219,15 +1227,16 @@ class Game:
             raise ValueError("Invalid map shape.")
         return MAP_SHAPES[shape_index]
 
-    def __init__(self, slots, terrain=None, draft=False, turn_order_mode="default", battle_wait_mode="active", map_shape_index=0, mutation_count=1, allow_duplicate_mutations=False, double_mutation_switch=False):
+    def __init__(self, slots, terrain=None, draft=False, turn_order_mode="default", battle_wait_mode="active", map_shape_index=0, mutation_count=1, allow_duplicate_mutations=False, double_mutation_switch=False, ai_difficulty="normal"):
         if turn_order_mode not in TURN_ORDER_MODES: raise ValueError("Invalid turn order mode.")
         if battle_wait_mode not in BATTLE_WAIT_MODES: raise ValueError("Invalid battle response mode.")
+        if ai_difficulty not in ('easy','normal','hard'): raise ValueError("Invalid AI difficulty.")
         if not draft and turn_order_mode != "default": raise ValueError("Dice-based turn order requires pre-game setup.")
         if type(mutation_count) is not int or not 1 <= mutation_count <= 4 or (not allow_duplicate_mutations and mutation_count * 4 > len(MUTATIONS)):
             raise ValueError("Invalid mutation distribution.")
         if type(allow_duplicate_mutations) is not bool or type(double_mutation_switch) is not bool:
             raise ValueError("Invalid mutation settings.")
-        self.map_shape_index=map_shape_index
+        self.ai_difficulty=ai_difficulty; self.map_shape_index=map_shape_index
         _,self.map_coordinates,self.map_starting_coordinates=self.map_shape_data(map_shape_index)
         self.turn_order_mode=turn_order_mode; self.battle_wait_mode=battle_wait_mode; self.turn_order=list(range(4)); self.turn_order_rolls=None; self.round_roll=None
         self.mutation_count=mutation_count; self.allow_duplicate_mutations=allow_duplicate_mutations; self.double_mutation_switch=double_mutation_switch; self.mutations_assigned=False

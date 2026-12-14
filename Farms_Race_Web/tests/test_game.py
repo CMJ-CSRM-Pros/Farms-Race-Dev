@@ -72,11 +72,18 @@ class GameTests(unittest.TestCase):
         self.assertEqual({p['id'] for p in participant['properties_before']},{'0,0','0,1'})
         before={p['id']:p for p in participant['properties_before']}
         after={p['id']:p for p in participant['properties_after']}
+        self.assertIsNone(before['0,1']['owner'])
         self.assertEqual(before['0,1']['healthy'][0],1)
         self.assertEqual(after['0,1']['humans'],1)
         self.assertEqual(spectator['battle']['id'],participant['id'])
         self.assertNotIn('my_role',spectator['battle_flow'])
         self.assertNotIn('my_ready',spectator['battle_flow'])
+    def test_battle_property_snapshot_keeps_defender_ownership_and_hides_other_humans(self):
+        g=self.g;self.a.human_token=3;self.b.add_herds(0,5)
+        g.begin_battle(0,self.b,1,self.a)
+        before={p['id']:p for p in g.battle_context['properties_before']}
+        self.assertEqual(before['1,0']['owner'],1)
+        self.assertEqual(before['0,0']['humans'],'?')
     def test_combatant_can_choose_between_wounding_and_killing_injured_herd(self):
         g=self.g;self.prepare();self.b.healthy_herds={};self.b.injured_herds={1:1};self.b.add_herds(1,1,healthy=True);self.b.add_herds(0,1)
         g.begin_battle(0,self.b,1,self.a)
@@ -89,6 +96,40 @@ class GameTests(unittest.TestCase):
         g.action(1,'react',{'allocation':str(wounded)})
         self.assertEqual((self.b.healthy_herds.get(1,0),self.b.injured_herds.get(1,0)),(0,2))
         self.assertEqual(g.snapshot(1)['battle']['defender_damage']['wounded'],1)
+    def test_attacker_assigns_defender_damage_and_unambiguous_damage_is_automatic(self):
+        g=self.g;self.prepare();self.b.add_herds(0,1);self.b.add_herds(0,1,healthy=False)
+        g.begin_battle(0,self.b,1,self.a)
+        with patch.object(g,'roll_combat_dice',side_effect=[(['Blank','Blank'],0),(['Hit','Blank'],1)]):
+            g.combat_exchange(0,self.b,1,self.a)
+        event=g.snapshot(0)['event']
+        self.assertEqual((event['kind'],event['damage']),('battle_damage',1))
+        wounded=next(i for i,x in enumerate(event['options']) if x['wounded']==1)
+        g.action(0,'react',{'allocation':str(wounded)})
+        self.assertEqual((self.b.healthy_herds.get(0,0),self.b.injured_herds.get(0,0)),(0,2))
+        self.assertEqual(g.snapshot(0)['battle']['defense_damage'],1)
+        self.assertEqual(g.snapshot(0)['battle']['attacker_damage']['wounded'],1)
+    def test_attacker_unambiguous_damage_is_applied_without_prompt(self):
+        g=self.g;self.prepare();self.b.add_herds(0,1)
+        g.begin_battle(0,self.b,1,self.a)
+        with patch.object(g,'roll_combat_dice',side_effect=[(['Blank'],0),(['Hit','Blank'],1)]):
+            g.combat_exchange(0,self.b,1,self.a)
+        self.assertIsNone(g.snapshot(0)['event'])
+        self.assertEqual((self.b.healthy_herds.get(0,0),self.b.injured_herds.get(0,0)),(0,1))
+        self.assertEqual(g.snapshot(0)['battle']['attacker_damage']['wounded'],1)
+    def test_ai_difficulty_changes_attack_choices(self):
+        g=self.g;self.prepare()
+        self.b.healthy_herds={1:5};self.a.healthy_herds={0:2}
+        with patch.object(g,'controlled_by',return_value=[self.a]), patch.object(g,'movement_targets',return_value=[self.b]), patch('engine.random.random',return_value=0):
+            g.ai_difficulty='normal'
+            self.assertIsNotNone(g.ai_choose_move_or_attack(0))
+            g.ai_difficulty='hard'
+            self.assertIsNone(g.ai_choose_move_or_attack(0))
+            self.a.healthy_herds={0:8};self.b.healthy_herds={1:2};g.ready[self.a]=[8,0]
+            self.assertEqual(g.ai_choose_move_or_attack(0)[2],7)
+            g.ai_difficulty='normal'
+            self.assertEqual(g.ai_choose_move_or_attack(0)[2],5)
+        with self.assertRaisesRegex(ValueError,'AI difficulty'):
+            Game({'Cows':'Host'},ai_difficulty='invalid')
     def test_lethal_damage_does_not_pause_for_allocation(self):
         g=self.g;self.prepare();self.b.healthy_herds={};self.b.injured_herds={1:1};self.b.add_herds(0,1)
         g.begin_battle(0,self.b,1,self.a)

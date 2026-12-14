@@ -23,7 +23,11 @@ def publish_invite(url):
 class Room:
     def __init__(self):
         self.lock=threading.RLock(); self.sessions={}; self.host=None; self.game=None; self.rev=0; self.host_code=secrets.token_urlsafe(18); self.instance=secrets.token_hex(8); self.urls=[]; self.adapters=[]; self.bind="0.0.0.0"; self.port=8080; self.started=time.time(); self.gate=None; self.mode="lan"; self.public_url=None; self.secure=False
-        self.turn_order_mode="default"; self.battle_wait_mode="active"; self.mutation_enabled=False; self.mutation_count=2; self.allow_duplicate_mutations=False; self.double_mutation_switch=False; self.map_shape_index=0; _,self.map_coordinates,_=Game.map_shape_data(self.map_shape_index); self.terrain=Game.random_terrain(); self.map_revision=1; self.tunnel_status="idle"; self.pages_enabled=True
+        self.advanced_enabled=False; self.ai_difficulty="normal"; self.turn_order_mode="default"; self.battle_wait_mode="active"; self.mutation_enabled=False; self.mutation_count=2; self.allow_duplicate_mutations=False; self.double_mutation_switch=False; self.map_shape_index=0; _,self.map_coordinates,_=Game.map_shape_data(self.map_shape_index); self.terrain=Game.random_terrain(); self.map_revision=1; self.tunnel_status="idle"; self.pages_enabled=True
+    def disable_advanced(self):
+        self.advanced_enabled=False; self.ai_difficulty="normal"; self.turn_order_mode="default"; self.battle_wait_mode="active"
+        self.mutation_enabled=False; self.mutation_count=2; self.allow_duplicate_mutations=False; self.double_mutation_switch=False
+        self.map_shape_index=0; _,self.map_coordinates,_=Game.map_shape_data(0); self.terrain=Game.random_terrain(); self.map_revision+=1
     def redesign_map(self):
         old_terrain=dict(zip(self.map_coordinates,self.terrain))
         self.map_shape_index=(self.map_shape_index+1)%MAP_SHAPE_COUNT
@@ -70,6 +74,8 @@ class Room:
             if self.mode=='tunnel' and self.pages_enabled: state['permanent_invite']=PAGES_INVITE_URL
             state['tunnel_status']=self.tunnel_status
             if not self.game:
+                state['advanced_enabled']=self.advanced_enabled
+                state['ai_difficulty']=self.ai_difficulty
                 state['turn_order_mode']=self.turn_order_mode
                 state['battle_wait_mode']=self.battle_wait_mode
                 state['mutation_enabled']=self.mutation_enabled
@@ -215,26 +221,45 @@ class Handler(SimpleHTTPRequestHandler):
                 if not session: self.reply({'error':'Join the room first.'},403 if ROOM.gate else 400); return
                 session.update(last_seen=time.time(),address=self.client_address[0])
                 if path=='/api/claim': ROOM.claim(token,data.get('species'))
+                elif path=='/api/advanced_settings':
+                    if token!=ROOM.host: raise ValueError('Only the host can change advanced setup.')
+                    if ROOM.game: raise ValueError('Advanced setup is locked after setup starts.')
+                    enabled=data.get('enabled')
+                    if type(enabled) is not bool: raise ValueError('Invalid advanced setup setting.')
+                    if not enabled and ROOM.advanced_enabled: ROOM.disable_advanced()
+                    else: ROOM.advanced_enabled=enabled
+                    ROOM.changed()
+                elif path=='/api/ai_difficulty':
+                    if token!=ROOM.host: raise ValueError('Only the host can set AI difficulty.')
+                    if ROOM.game: raise ValueError('AI difficulty is locked after setup starts.')
+                    if not ROOM.advanced_enabled: raise ValueError('Enable advanced setup first.')
+                    difficulty=data.get('difficulty')
+                    if difficulty not in ('easy','normal','hard'): raise ValueError('Invalid AI difficulty.')
+                    ROOM.ai_difficulty=difficulty; ROOM.changed()
                 elif path in ('/api/redesign_map','/api/randomize_map'):
                     if token!=ROOM.host: raise ValueError('Only the host can change the map.')
                     if ROOM.game: raise ValueError('Map is locked during a match.')
+                    if not ROOM.advanced_enabled: raise ValueError('Enable advanced setup first.')
                     if path=='/api/randomize_map': ROOM.randomize_map()
                     else: ROOM.redesign_map()
                 elif path=='/api/turn_order':
                     if token!=ROOM.host: raise ValueError('Only the host can set turn order.')
                     if ROOM.game: raise ValueError('Turn order is locked after setup starts.')
+                    if not ROOM.advanced_enabled: raise ValueError('Enable advanced setup first.')
                     mode=data.get('mode')
                     if mode not in TURN_ORDER_MODES: raise ValueError('Invalid turn order mode.')
                     ROOM.turn_order_mode=mode; ROOM.changed()
                 elif path=='/api/battle_wait':
                     if token!=ROOM.host: raise ValueError('Only the host can set battle response handling.')
                     if ROOM.game: raise ValueError('Battle response handling is locked after setup starts.')
+                    if not ROOM.advanced_enabled: raise ValueError('Enable advanced setup first.')
                     mode=data.get('mode')
                     if mode not in BATTLE_WAIT_MODES: raise ValueError('Invalid battle response mode.')
                     ROOM.battle_wait_mode=mode; ROOM.changed()
                 elif path=='/api/mutation_settings':
                     if token!=ROOM.host: raise ValueError('Only the host can set mutation rules.')
                     if ROOM.game: raise ValueError('Mutation rules are locked after setup starts.')
+                    if not ROOM.advanced_enabled: raise ValueError('Enable advanced setup first.')
                     enabled=data.get('enabled'); count=data.get('count'); duplicates=data.get('allow_duplicates'); doubles=data.get('double_switch')
                     if type(enabled) is not bool or type(count) is not int or not 2<=count<=4 or type(duplicates) is not bool or type(doubles) is not bool:
                         raise ValueError('Invalid mutation settings.')
@@ -248,7 +273,7 @@ class Handler(SimpleHTTPRequestHandler):
                     if ROOM.game: raise ValueError('Match already started.')
                     slots={p['species']:p['name'] for p in ROOM.sessions.values() if p['species']}
                     if not slots: raise ValueError('Claim at least one faction.')
-                    ROOM.game=Game(slots, terrain=ROOM.terrain, draft=True, turn_order_mode=ROOM.turn_order_mode, battle_wait_mode=ROOM.battle_wait_mode, map_shape_index=ROOM.map_shape_index, mutation_count=ROOM.mutation_count if ROOM.mutation_enabled else 1, allow_duplicate_mutations=ROOM.allow_duplicate_mutations if ROOM.mutation_enabled else False, double_mutation_switch=ROOM.double_mutation_switch); ROOM.changed()
+                    ROOM.game=Game(slots, terrain=ROOM.terrain, draft=True, turn_order_mode=ROOM.turn_order_mode, battle_wait_mode=ROOM.battle_wait_mode, map_shape_index=ROOM.map_shape_index, mutation_count=ROOM.mutation_count if ROOM.mutation_enabled else 1, allow_duplicate_mutations=ROOM.allow_duplicate_mutations if ROOM.mutation_enabled else False, double_mutation_switch=ROOM.double_mutation_switch, ai_difficulty=ROOM.ai_difficulty); ROOM.changed()
                 elif path=='/api/reset':
                     if token!=ROOM.host: raise ValueError('Only the host can reset.')
                     ROOM.game=None; ROOM.changed()
