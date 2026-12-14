@@ -6,7 +6,7 @@ from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlsplit
 from http.cookies import SimpleCookie
-from engine import TURN_ORDER_MODES, BATTLE_WAIT_MODES, Game, SPECIES, RESOURCE_TYPES, SPY_CARD_LIBRARY, MUTATION_CARD_LIBRARY, BARN_COST, ARMORY_COST, SPY_COST, NUKE_COST
+from engine import TURN_ORDER_MODES, BATTLE_WAIT_MODES, Game, SPECIES, RESOURCE_TYPES, SPY_CARD_LIBRARY, MUTATION_CARD_LIBRARY, BARN_COST, ARMORY_COST, SPY_COST, NUKE_COST, SYMMETRIC_LAYOUT_COUNT
 
 WEB=Path(__file__).resolve().parent/'web'
 VERSION="9.0"
@@ -23,11 +23,11 @@ def publish_invite(url):
 class Room:
     def __init__(self):
         self.lock=threading.RLock(); self.sessions={}; self.host=None; self.game=None; self.rev=0; self.host_code=secrets.token_urlsafe(18); self.instance=secrets.token_hex(8); self.urls=[]; self.adapters=[]; self.bind="0.0.0.0"; self.port=8080; self.started=time.time(); self.gate=None; self.mode="lan"; self.public_url=None; self.secure=False
-        self.turn_order_mode="default"; self.battle_wait_mode="active"; self.terrain=Game.random_terrain(); self.map_revision=1; self.tunnel_status="idle"; self.pages_enabled=True
-    def randomize_map(self):
-        new=Game.random_terrain()
-        while new==self.terrain: new=Game.random_terrain()
-        self.terrain=new; self.map_revision+=1; self.changed()
+        self.turn_order_mode="default"; self.battle_wait_mode="active"; self.map_layout_index=secrets.randbelow(SYMMETRIC_LAYOUT_COUNT); self.terrain=Game.symmetric_terrain(self.map_layout_index); self.map_revision=1; self.tunnel_status="idle"; self.pages_enabled=True
+    def redesign_map(self):
+        self.map_layout_index=(self.map_layout_index+1)%SYMMETRIC_LAYOUT_COUNT
+        self.terrain=Game.symmetric_terrain(self.map_layout_index)
+        self.map_revision+=1; self.changed()
     def changed(self): self.rev+=1
     def get(self,token): return self.sessions.get(token)
     def claim(self,token,species):
@@ -52,6 +52,8 @@ class Room:
                 state['turn_order_mode']=self.turn_order_mode
                 state['battle_wait_mode']=self.battle_wait_mode
                 state['map_revision']=self.map_revision
+                state['map_layout_index']=self.map_layout_index
+                state['map_layout_count']=SYMMETRIC_LAYOUT_COUNT
                 state['map_preview']=[dict(q=q,r=r,terrain=kind[0],resource=kind[1],start=([(-2,-2),(2,-2),(-2,2),(2,2)].index((q,r)) if (q,r) in [(-2,-2),(2,-2),(-2,2),(2,2)] else None)) for (q,r),kind in zip(((q,r) for r in range(-2,3) for q in range(-2,3)),self.terrain)]
         return state
     def tick(self):
@@ -186,10 +188,10 @@ class Handler(SimpleHTTPRequestHandler):
                 if not session: self.reply({'error':'Join the room first.'},403 if ROOM.gate else 400); return
                 session.update(last_seen=time.time(),address=self.client_address[0])
                 if path=='/api/claim': ROOM.claim(token,data.get('species'))
-                elif path=='/api/randomize_map':
-                    if token!=ROOM.host: raise ValueError('Only the host can randomize the map.')
+                elif path in ('/api/redesign_map','/api/randomize_map'):
+                    if token!=ROOM.host: raise ValueError('Only the host can redesign the map.')
                     if ROOM.game: raise ValueError('Map is locked during a match.')
-                    ROOM.randomize_map()
+                    ROOM.redesign_map()
                 elif path=='/api/turn_order':
                     if token!=ROOM.host: raise ValueError('Only the host can set turn order.')
                     if ROOM.game: raise ValueError('Turn order is locked after setup starts.')

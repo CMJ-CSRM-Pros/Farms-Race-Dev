@@ -1,6 +1,6 @@
 import unittest, random
 from unittest.mock import patch
-from engine import Game, MAX_HERDS_PER_PLAYER, MUTATIONS, SPY_DECK_TEMPLATE, VP_CARDS, BARN_COST, ARMORY_COST, SPY_COST, NUKE_COST, RESOURCE_TYPES
+from engine import Game, MAX_HERDS_PER_PLAYER, MUTATIONS, SPY_DECK_TEMPLATE, VP_CARDS, BARN_COST, ARMORY_COST, SPY_COST, NUKE_COST, RESOURCE_TYPES, SYMMETRIC_LAYOUT_COUNT
 
 class GameTests(unittest.TestCase):
     def setUp(self):
@@ -85,8 +85,8 @@ class GameTests(unittest.TestCase):
     def test_blue_blooded_setup(self):
         g=self.g;r=self.d;g.place_starting_building_and_herds(2,r)
         self.assertEqual(r.armory_owner,2);self.assertIsNone(r.barn_owner);self.assertEqual(r.total_herds(2),3)
-        g.perform_preparation(2);self.assertEqual(r.total_herds(2),5)
-    def test_armory_recruits_two_herds_and_barn_recruits_one(self):
+        g.perform_preparation(2);self.assertEqual(r.total_herds(2),4)
+    def test_armory_and_barn_each_recruit_one_herd(self):
         g=self.g
         g.players[0].mutation='Blue-Blooded'
         g.perform_preparation(0)
@@ -99,8 +99,120 @@ class GameTests(unittest.TestCase):
         barn.armory_owner=None
         barn.healthy_herds={0:0}
         g.perform_preparation(0)
-        self.assertEqual(armory.healthy_herds.get(0,0),2)
+        self.assertEqual(armory.healthy_herds.get(0,0),1)
         self.assertEqual(barn.healthy_herds.get(0,0),1)
+    def test_preparation_recruits_at_occupied_and_empty_barns(self):
+        g=self.g
+        self.d.barn_owner=0
+        g.action(0,'prepare',{})
+        self.assertEqual(self.a.total_herds(0),3)
+        self.assertEqual(self.d.total_herds(0),1)
+    def test_prepare_adds_one_herd_at_each_building_and_reports_the_count(self):
+        g=self.g
+        self.c.armory_owner=0
+        self.d.barn_owner=0
+        g.action(0,'prepare',{})
+        self.assertEqual(self.a.total_herds(0),3)
+        self.assertEqual(self.c.total_herds(0),1)
+        self.assertEqual(self.d.total_herds(0),1)
+        self.assertIn('3 herds recruited',g.status)
+    def test_preparation_clears_turmoil_from_controlled_and_uncontrolled_regions(self):
+        g=self.g
+        self.a.turmoil=True;self.b.turmoil=True;self.c.turmoil=True
+        cleared=g.perform_preparation(0)
+        self.assertEqual(cleared,['0,0','0,1'])
+        self.assertFalse(self.a.turmoil)
+        self.assertTrue(self.b.turmoil)
+        self.assertFalse(self.c.turmoil)
+    def test_prepare_action_explains_turmoil_removal(self):
+        g=self.g;self.a.turmoil=True
+        g.action(0,'prepare',{})
+        self.assertIn('Turmoil cleared from 0,0',g.status)
+        self.assertIn('conquest VP again',g.status)
+    def test_post_nuke_conquest_awards_vp_and_places_turmoil(self):
+        g=self.g;self.prepare()
+        self.b.healthy_herds={};self.b.injured_herds={};self.b.barn_owner=None;self.b.armory_owner=None
+        g.action(0,'move',{'source':'0,0','target':'1,0','count':1})
+        self.assertEqual(g.players[0].vp_tokens,1)
+        self.assertTrue(self.b.turmoil)
+        self.assertIn('gained 1 conquest VP',g.status)
+    def test_post_nuke_conquest_in_turmoil_awards_no_vp(self):
+        g=self.g;self.prepare()
+        self.b.healthy_herds={};self.b.injured_herds={};self.b.barn_owner=None;self.b.armory_owner=None;self.b.turmoil=True
+        g.action(0,'move',{'source':'0,0','target':'1,0','count':1})
+        self.assertEqual(g.players[0].vp_tokens,0)
+        self.assertIn('no conquest VP because the region was already in Turmoil',g.status)
+    def test_nukiest_vp_award_tracks_the_leader_without_stale_ties(self):
+        g=self.g;self.prepare('Deranged');p=g.players[0];p.resources['Wheat']=4
+        g.action(0,'build_nuke',{'payment':{'Wheat':4}})
+        self.assertEqual(g.nukiest_owner,0)
+        self.assertEqual(g.visible_vp(0),2)
+        p.nuke_tokens_unspent=0;g.update_nukiest()
+        self.assertEqual(g.visible_vp(0),2)
+        g.players[1].nuke_tokens_total=1;g.update_nukiest()
+        self.assertEqual(g.nukiest_owner,0)
+        g.players[1].nuke_tokens_total=2;g.update_nukiest()
+        self.assertEqual(g.nukiest_owner,1)
+        g.players[2].nuke_tokens_total=2;g.update_nukiest()
+        self.assertEqual(g.nukiest_owner,1)
+        g.players[1].nuke_tokens_total=1;g.players[3].nuke_tokens_total=2;g.update_nukiest()
+        self.assertEqual(g.nukiest_owner,2)
+        self.assertEqual(g.visible_vp(1),1)
+    def test_tied_nukiest_without_an_incumbent_uses_first_leader(self):
+        g=self.g
+        g.players[0].nuke_tokens_total=2;g.players[1].nuke_tokens_total=2
+        g.update_nukiest()
+        self.assertEqual(g.nukiest_owner,0)
+        self.assertEqual(g.visible_vp(0),2)
+    def test_snapshot_reports_spent_nuke_tokens(self):
+        g=self.g;p=g.players[0]
+        p.nuke_tokens_total=3;p.nuke_tokens_unspent=1
+        player=next(x for x in g.snapshot(0)['players'] if x['species']==p.species)
+        self.assertEqual((player['nukes'],player['nukes_used'],player['nuke_total']),(1,2,3))
+    def test_snapshot_vp_breakdown_excludes_hidden_spy_cards(self):
+        g=self.g;p=g.players[0]
+        self.d.armory_owner=0;p.vp_tokens=2;p.nuke_tokens_total=1;p.played_spy_vp=[VP_CARDS[0]]
+        g.update_nukiest()
+        player=next(x for x in g.snapshot(0)['players'] if x['species']==p.species)
+        self.assertEqual(player['vp'],7)
+        self.assertEqual(player['vp_breakdown'],{'barns':1,'armories':1,'conquest_tokens':2,'nukiest_award':1})
+        self.assertNotIn('spy',player['vp_breakdown'])
+    def test_symmetric_layouts_are_balanced_distinct_and_mirrored(self):
+        coords=[(q,r) for r in range(-2,3) for q in range(-2,3)]
+        layouts=[Game.symmetric_terrain(i) for i in range(SYMMETRIC_LAYOUT_COUNT)]
+        self.assertEqual(len({tuple(layout) for layout in layouts}),SYMMETRIC_LAYOUT_COUNT)
+        for i,layout in enumerate(layouts):
+            by_coord=dict(zip(coords,layout))
+            for resource in RESOURCE_TYPES:
+                self.assertEqual(sum(kind[1]==resource for kind in layout),5)
+            for q,r in coords:
+                mirror=(r,q) if i%2==0 else (-r,-q)
+                self.assertEqual(by_coord[(q,r)],by_coord[mirror])
+    def test_armories_vp_and_other_bonuses_are_in_visible_score(self):
+        g=self.g
+        self.a.barn_owner=None;self.a.armory_owner=0
+        g.players[0].vp_tokens=2;g.players[0].played_spy_vp=[VP_CARDS[0]]
+        self.assertEqual(g.visible_vp(0),5)
+    def test_undefended_enemy_building_can_be_occupied_without_battle(self):
+        g=self.g;self.prepare()
+        self.b.healthy_herds={1:0}
+        self.b.barn_owner=1
+        with self.assertRaises(ValueError):
+            g.action(0,'start_battle',{'target':'1,0','forces':[{'source':'0,0','count':1}]})
+        with patch.object(g,'roll_combat_dice',side_effect=AssertionError('undefended capture must not roll combat')):
+            g.action(0,'move',{'source':'0,0','target':'1,0','count':1})
+        self.assertIsNone(g.battle_context)
+        self.assertEqual(self.b.total_herds(0),1)
+        self.assertEqual(self.b.controlling_player(),0)
+        self.assertIsNone(self.b.barn_owner)
+        self.assertEqual(g.players[0].vp_tokens,1)
+        self.assertTrue(self.b.turmoil)
+    def test_undefended_capture_in_turmoil_does_not_award_a_second_vp(self):
+        g=self.g;self.prepare()
+        self.b.healthy_herds={1:0};self.b.barn_owner=1;self.b.turmoil=True
+        g.action(0,'move',{'source':'0,0','target':'1,0','count':1})
+        self.assertEqual(g.players[0].vp_tokens,0)
+        self.assertIn('no conquest VP',g.status)
     def test_deranged_payments(self):
         self.prepare('Deranged');g=self.g;p=g.players[0];p.resources['Wheat']=7
         with self.assertRaises(ValueError):g.action(0,'buy_spy',{'payment':{'Wheat':2}})
@@ -239,6 +351,7 @@ class GameTests(unittest.TestCase):
         p.spy_cards=VP_CARDS[:];p.fresh_spies=VP_CARDS[:]
         for c in VP_CARDS:g.action(0,'play_spy',{'card':c})
         self.assertEqual(len(p.played_spy_vp),4);self.assertEqual(p.spy_cards,[])
+        self.assertEqual(g.visible_vp(0),5)
     def test_ai(self):
         for seed in range(15):
             random.seed(seed);g=Game({})
