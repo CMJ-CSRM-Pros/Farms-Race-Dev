@@ -44,6 +44,8 @@ REGION_TYPES = [
     ("Power Plant", "Plutonium"),
 ]
 
+SYMMETRIC_LAYOUT_COUNT = 8
+
 REGION_LABEL_COLORS = {
     "Fields": "#F3CA4E",
     "Forest": "#2E7D32",
@@ -390,23 +392,21 @@ class Game:
         return barns + armories + player.vp_tokens + nukiest + spy_vp
 
     def perform_preparation(self, idx):
+        cleared_turmoil=[]
         for region in self.regions:
-            if region.controlling_player() == idx:
-                region.turmoil = False
-            if region.controlling_player() is None:
-                region.turmoil = False
+            controller=region.controlling_player()
+            if region.turmoil and controller in (idx,None):
+                region.turmoil=False
+                cleared_turmoil.append(f'{region.q},{region.r}')
 
-        herds_on_map = self.total_herds(idx)
         for region in self.regions:
-            recruitment = 2 if region.armory_owner == idx else 1 if region.barn_owner == idx else 0
-            if recruitment:
-                count=min(recruitment,MAX_HERDS_PER_PLAYER-herds_on_map)
-                if count:
-                    region.add_herds(idx,count,healthy=True)
-                    herds_on_map += count
+            for building_owner in (region.barn_owner,region.armory_owner):
+                if building_owner==idx:
+                    self.add_herds_with_supply_cap(idx,region,1,healthy=True)
 
         self.flying_open = self.players[idx].mutation == "Flying"
         self.reset_ready(idx)
+        return cleared_turmoil
 
     def reset_ready(self, idx):
         self.ready={r:[r.healthy_herds.get(idx,0),r.injured_herds.get(idx,0)] for r in self.regions}
@@ -455,14 +455,30 @@ class Game:
         source.healthy_herds[idx]=source.healthy_herds.get(idx,0)-moving_h; source.injured_herds[idx]=source.injured_herds.get(idx,0)-moving_n; source.cleanup()
         owner=target.controlling_player(); enemy=owner is not None and owner!=idx
         target.add_herds(idx,moving_h); target.add_herds(idx,moving_n,False); target.cleanup()
-        if enemy or (owner is None and target.human_token and self.players[idx].mutation!='Adorable'):
+        undefended_enemy=enemy and target.total_herds(owner)==0 and target.human_token is None
+        if undefended_enemy:
+            awarded_vp=not target.turmoil
+            if awarded_vp: self.players[idx].vp_tokens+=1
+            if target.barn_owner==owner: target.barn_owner=None
+            if target.armory_owner==owner: target.armory_owner=None
+            target.turmoil=True; target.attacked_this_turn=True
+            self.turn_attacked_regions.add(target)
+            reward='gained 1 conquest VP; Turmoil placed.' if awarded_vp else 'gained no conquest VP because the region was already in Turmoil.'
+            self.last_roll_text=f'{self.players[idx].species} conquered an undefended property and {reward}'
+            self.add_log(self.last_roll_text)
+        elif enemy or (owner is None and target.human_token and self.players[idx].mutation!='Adorable'):
             self.resolve_combat(idx,target,owner,source,[(source,moving_h,moving_n)]); self.turn_attacked_regions.add(target); target.attacked_this_turn=True
         elif target.human_token and owner is None:
             self.last_roll_text='Adorable: humans welcomed the herds without a fight.'; self.add_log(self.last_roll_text)
         else: self.last_roll_text=f'{self.players[idx].species} moved {count} herd(s).'
         # Conquest after a nuke can occur without a combat.
-        if target.controlling_player()==idx and not enemy and self.turn_start_owners.get(target) not in (None,idx) and not target.turmoil:
-            self.players[idx].vp_tokens+=1; target.turmoil=True
+        if target.controlling_player()==idx and not enemy and self.turn_start_owners.get(target) not in (None,idx):
+            awarded_vp=not target.turmoil
+            if awarded_vp: self.players[idx].vp_tokens+=1
+            target.turmoil=True
+            reward='gained 1 conquest VP and placed Turmoil.' if awarded_vp else 'gained no conquest VP because the region was already in Turmoil.'
+            self.last_roll_text=f'{self.players[idx].species} conquered a region cleared by Nukes; {reward}'
+            self.add_log(self.last_roll_text)
         return True
 
     def begin_battle(self, a, region, d, origin, source_allocations=None):
@@ -600,12 +616,19 @@ class Game:
         after_d=dict(healthy=region.healthy_herds.get(d,0),injured=region.injured_herds.get(d,0)) if d is not None else dict(healthy=0,injured=0)
         alive=region.total_herds(a)>0; defended=bool(humans or (d is not None and region.total_herds(d)))
         if alive and not defended:
+            lines.append('Attacker takes control.')
             if d is not None:
                 if region.barn_owner==d: region.barn_owner=None
                 if region.armory_owner==d: region.armory_owner=None
-                if not region.turmoil: self.players[a].vp_tokens+=1
-                region.turmoil=True
-            outcome='victory'; lines.append('Attacker takes control.'); self.finish_battle(region)
+                if region.turmoil:
+                    lines.append('The region was already in Turmoil; no conquest VP was awarded.')
+                else:
+                    self.players[a].vp_tokens+=1
+                    region.turmoil=True
+                    lines.append('Conquest: +1 VP token; Turmoil placed.')
+            else:
+                lines.append('No conquest VP or Turmoil marker for taking a region from humans.')
+            outcome='victory'; self.finish_battle(region)
         elif alive:
             outcome='decision'; lines.append('Both sides remain. Attacker and defender must ready for the next exchange.')
             ctx['stage']='round'
@@ -1110,11 +1133,7 @@ class Game:
             return
         leaders = [i for i, p in enumerate(self.players) if p.nuke_tokens_total == best_total]
         if self.nukiest_owner not in leaders:
-            # Award only if sole leader, or first nuke holder if no owner.
-            if len(leaders) == 1:
-                self.nukiest_owner = leaders[0]
-            elif self.nukiest_owner is None:
-                self.nukiest_owner = leaders[0]
+            self.nukiest_owner = leaders[0]
 
     def region_value(self, region):
         return {"Plutonium": 5, "Weapons": 4, "Brick": 3, "Wood": 3, "Wheat": 2}.get(region.resource, 1)
@@ -1123,6 +1142,35 @@ class Game:
     def random_terrain():
         terrain=REGION_TYPES*5; random.shuffle(terrain)
         return terrain
+
+    @staticmethod
+    def symmetric_terrain(layout_index):
+        if type(layout_index) is not int or not 0<=layout_index<SYMMETRIC_LAYOUT_COUNT:
+            raise ValueError("Invalid symmetric map layout.")
+        rng=random.Random(93600+layout_index)
+        diagonal_types=REGION_TYPES[:]
+        pair_types=REGION_TYPES*2
+        rng.shuffle(diagonal_types)
+        rng.shuffle(pair_types)
+        terrain={}
+        if layout_index%2==0:
+            fixed=[(value,value) for value in range(-2,3)]
+            reflect=lambda q,r:(r,q)
+        else:
+            fixed=[(value,-value) for value in range(-2,3)]
+            reflect=lambda q,r:(-r,-q)
+        for coord,kind in zip(fixed,diagonal_types):
+            terrain[coord]=kind
+        for r in range(-2,3):
+            for q in range(-2,3):
+                coord=(q,r)
+                other=reflect(q,r)
+                if coord in terrain or coord>other:
+                    continue
+                kind=pair_types.pop()
+                terrain[coord]=kind
+                terrain[other]=kind
+        return [terrain[(q,r)] for r in range(-2,3) for q in range(-2,3)]
 
     def __init__(self, slots, terrain=None, draft=False, turn_order_mode="default", battle_wait_mode="active"):
         if turn_order_mode not in TURN_ORDER_MODES: raise ValueError("Invalid turn order mode.")
@@ -1369,7 +1417,16 @@ class Game:
         idx=self.current_player_index
         if self.blackmail:
             _,v=self.blackmail; self.play_spy_card('Blackmail',idx,victim=v); self.blackmail=None
-        if self.phase=='Preparation': self.perform_preparation(idx); self.phase='Actions'; self.status=f'{self.current_player.display_name} prepared.'
+        if self.phase=='Preparation':
+            before=self.total_herds(idx); buildings=self.building_count(idx)
+            cleared=self.perform_preparation(idx); recruited=self.total_herds(idx)-before
+            recruited_text=f'{recruited} herd'+('' if recruited==1 else 's')
+            self.phase='Actions'; self.status=f'{self.current_player.display_name} prepared: {recruited_text} recruited.'
+            if recruited<buildings: self.status+=' Herd supply cap prevented additional recruitment.'
+            self.add_log(f'{self.current_player.display_name} recruited {recruited_text} during Preparation.')
+            if cleared:
+                self.status+=f' Turmoil cleared from {", ".join(cleared)}; those regions can award conquest VP again.'
+                self.add_log(f'{self.current_player.display_name} cleared Turmoil from {", ".join(cleared)} during Preparation.')
         elif self.phase=='Actions':
             if self.flying_open:
                 own=self.controlled_by(idx)
@@ -1423,7 +1480,15 @@ class Game:
         if action=='blackmail_reveal':
             v=data.get('victim'); require(type(v) is int and v in self.eligible_victims(idx) and self.spy_ready(idx,'Blackmail'),'Invalid Blackmail target.')
             self.blackmail=(idx,v); return
-        if action=='prepare': self.perform_preparation(idx); self.phase='Actions'; self.status='Herds recruited. Choose an action.'
+        if action=='prepare':
+            before=self.total_herds(idx); buildings=self.building_count(idx)
+            cleared=self.perform_preparation(idx); recruited=self.total_herds(idx)-before
+            recruited_text=f'{recruited} herd'+('' if recruited==1 else 's')
+            self.phase='Actions'; self.status=f'Preparation complete: {recruited_text} recruited. Choose an action.'
+            if recruited<buildings: self.status+=' Herd supply cap prevented additional recruitment.'
+            if cleared:
+                self.status+=f' Turmoil cleared from {", ".join(cleared)}; those regions can award conquest VP again.'
+                self.add_log(f'{self.current_player.display_name} cleared Turmoil from {", ".join(cleared)} during Preparation.')
         elif action=='roll_resources':
             if p.mutation=='Lucky':
                 dice=data.get('choices'); require(isinstance(dice,list) and len(dice)==2 and all(x in RESOURCE_TYPES for x in dice),'Choose both Lucky resources.')
@@ -1439,13 +1504,14 @@ class Game:
         elif action=='move':
             source=self.region(data.get('source')); target=self.region(data.get('target')); count=data.get('count')
             require(type(count) is int and 1<=count<=sum(self.ready_herds(source,idx)),'Choose a herd count within the unused herds remaining at this source.')
-            require(self.move_or_attack(idx,source,target,count),'Invalid movement target or herd count.'); self.status=self.status if self.events else 'Movement/combat resolved.'
+            require(self.move_or_attack(idx,source,target,count),'Invalid movement target or herd count.'); self.status=self.status if self.events else self.last_roll_text
         elif action=='start_battle':
             target=self.region(data.get('target')); allocations=data.get('forces')
             require(isinstance(allocations,list) and allocations,'Choose at least one attacking herd.')
             require(target in self.regions,'Invalid battle target.')
             owner=target.controlling_player()
-            require(owner!=idx and (owner is not None or target.human_token is not None),'Choose an enemy or human-defended property.')
+            defended=(owner is not None and target.total_herds(owner)>0) or target.human_token is not None
+            require(owner!=idx and defended,'Choose a property with defending herds or humans.')
             planned=[]
             seen=set()
             for item in allocations:
@@ -1505,7 +1571,8 @@ class Game:
     def snapshot(self,viewer):
         players=[]
         for i,p in enumerate(self.players):
-            players.append(dict(species=p.species,color=p.color,name=p.player_name if not p.is_ai_slot else 'AI',ai=p.is_ai_slot,mutation=p.mutation,vp=self.visible_vp(i),herds=self.total_herds(i),buildings=self.building_count(i),resource_count=p.total_resources(),spy_count=len(p.spy_cards),spy_score=self.spy_score(i),ready_spies=[c for c in dict.fromkeys(p.spy_cards) if self.spy_ready(i,c)] if i==viewer else None,nukes=p.nuke_tokens_unspent,nuke_total=p.nuke_tokens_total,resources=p.resources.copy() if i==viewer else None,spies=p.spy_cards[:] if i==viewer else None))
+            vp_breakdown=dict(barns=self.barn_count(i),armories=self.armory_count(i),conquest_tokens=p.vp_tokens,nukiest_award=int(self.nukiest_owner==i))
+            players.append(dict(species=p.species,color=p.color,name=p.player_name if not p.is_ai_slot else 'AI',ai=p.is_ai_slot,mutation=p.mutation,vp=self.visible_vp(i),vp_breakdown=vp_breakdown,herds=self.total_herds(i),buildings=self.building_count(i),resource_count=p.total_resources(),spy_count=len(p.spy_cards),spy_score=self.spy_score(i),ready_spies=[c for c in dict.fromkeys(p.spy_cards) if self.spy_ready(i,c)] if i==viewer else None,nukes=p.nuke_tokens_unspent,nukes_used=p.nuke_tokens_total-p.nuke_tokens_unspent,nuke_total=p.nuke_tokens_total,resources=p.resources.copy() if i==viewer else None,spies=p.spy_cards[:] if i==viewer else None))
         regions=[dict(id=f'{r.q},{r.r}',q=r.q,r=r.r,terrain=r.region_type,resource=r.resource,owner=r.controlling_player(),home=r.starting_player,contested=r.battle_active,allied_humans=bool(r.human_token and r.controlling_player() is not None and self.players[r.controlling_player()].mutation=='Adorable'),humans=(r.human_token if r.human_revealed or (viewer is not None and r.controlling_player()==viewer and self.players[viewer].mutation=='Adorable') else '?') if r.human_token is not None else None,healthy=r.healthy_herds.copy(),injured=r.injured_herds.copy(),barn=r.barn_owner,armory=r.armory_owner,turmoil=r.turmoil,attacked=r.attacked_this_turn,ready=sum(self.ready_herds(r,viewer)) if viewer==self.current_player_index else 0,ready_injured=self.ready_herds(r,viewer)[1] if viewer==self.current_player_index else 0,nuked=r in self.nuked_regions) for r in self.regions]
         event=None
         if self.events:

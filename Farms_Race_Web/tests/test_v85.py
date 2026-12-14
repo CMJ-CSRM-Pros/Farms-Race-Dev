@@ -4,6 +4,7 @@ from unittest.mock import patch
 from collections import Counter
 import server, tunnel_supervisor as ts
 from remote_host import Gate
+from engine import SYMMETRIC_LAYOUT_COUNT
 
 class LobbyTests(unittest.TestCase):
     def setUp(self):
@@ -23,18 +24,27 @@ class LobbyTests(unittest.TestCase):
         with self.client.open(r,timeout=4) as f: return json.load(f),f.headers.get('Set-Cookie','').split(';')[0]
     def join(self,name,**extra):
         return self.req('join',dict(name=name,password='private-room-password',**extra))
+    def assert_symmetric_preview(self,state):
+        layout=dict(((r['q'],r['r']),r['resource']) for r in state['map_preview'])
+        for q,r in layout:
+            mirror=(r,q) if state['map_layout_index']%2==0 else (-r,-q)
+            self.assertEqual(layout[(q,r)],layout[mirror])
     def test_preview_and_lock(self):
         host,hc=self.join('Host',host_code=self.room.host_code); guest,gc=self.join('Guest')
         self.assertEqual(host['map_preview'],guest['map_preview'])
         self.assertEqual(set(Counter(x['resource'] for x in host['map_preview']).values()),{5})
         self.assertEqual(sum(x['start'] is not None for x in host['map_preview']),4)
-        with self.assertRaises(urllib.error.HTTPError): self.req('randomize_map',{},gc)
-        new,_=self.req('randomize_map',{},hc); self.assertNotEqual(new['map_preview'],host['map_preview'])
+        self.assertEqual(host['map_layout_count'],SYMMETRIC_LAYOUT_COUNT)
+        self.assert_symmetric_preview(host)
+        with self.assertRaises(urllib.error.HTTPError): self.req('redesign_map',{},gc)
+        new,_=self.req('redesign_map',{},hc); self.assertNotEqual(new['map_preview'],host['map_preview'])
+        self.assertEqual(new['map_layout_index'],(host['map_layout_index']+1)%SYMMETRIC_LAYOUT_COUNT)
+        self.assert_symmetric_preview(new)
         self.assertEqual(self.req('state',cookie=gc)[0]['map_preview'],new['map_preview'])
         self.req('claim',{'species':'Cows'},hc); self.req('claim',{'species':'Sheep'},gc)
         game,_=self.req('start',{},hc)
         self.assertEqual([(r['q'],r['r'],r['resource']) for r in game['game']['regions']],[(r['q'],r['r'],r['resource']) for r in new['map_preview']])
-        with self.assertRaises(urllib.error.HTTPError): self.req('randomize_map',{},hc)
+        with self.assertRaises(urllib.error.HTTPError): self.req('redesign_map',{},hc)
         anon,_=self.req('state'); self.assertNotIn('map_preview',anon); self.assertNotIn('recovery_code',anon)
     def test_recover_across_changed_origin(self):
         h,hc=self.join('Host',host_code=self.room.host_code); g,gc=self.join('Guest')
