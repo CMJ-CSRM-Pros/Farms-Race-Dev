@@ -334,12 +334,20 @@ body>.player-info-tooltip {
   fill: #fff4d5;
   font-size: 8px;
   font-weight: 900;
+  paint-order: stroke;
+  stroke: #122016;
+  stroke-width: 2px;
+  stroke-linejoin: round;
 }
 
 .battle-map-units {
   fill: #f0e9d4;
   font-size: 6px;
   font-weight: 700;
+  paint-order: stroke;
+  stroke: #122016;
+  stroke-width: 2px;
+  stroke-linejoin: round;
 }
 
 .battle-map-building {

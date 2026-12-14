@@ -1,5 +1,9 @@
 # V9.1 update — island maps and mutation options
 
+The host must enable **Advanced game setup** to customize map shape and resources, turn order, battle response timing, mutations, or AI difficulty. Otherwise the default map shape, faction order, active battle timing, one mutation per faction, and Normal AI apply. Disabling Advanced restores those defaults and generates a new default-shape map. Easy AI chooses random moves and attacks; Normal uses the existing scoring; Hard commits larger forces and avoids unfavorable attacks. Difficulty also applies to factions transferred to AI.
+
+All players and spectators focus on the active faction's territory at the start of each turn. Battle property diagrams show resource artwork, controlling factions, and visible herds and humans. Both sides take simultaneous combat damage; a human player is prompted only when damage can be assigned in more than one meaningful way, otherwise it is applied automatically.
+
 The host can cycle to a symmetric Island map: all Plutonium, Brick, and Weapons tiles are on the central island, while four matching Wheat/Wood peninsulas end at equally distant starting sites. Resource randomization preserves the four identical peninsula layouts and the island resource totals.
 
 Before setup, the host may enable multiple mutations per faction, choose whether mutation names can repeat between factions, and enable a doubles switch. With doubles switching enabled, players roll two six-sided dice for starting-position order (lowest total first; tied totals reroll). A human player who rolls doubles may keep their mutations, exchange one for a random unassigned mutation from the bank, or propose a mutation swap to another human player, who must accept. Every enabled mutation ability continues to apply when a faction has more than one.
