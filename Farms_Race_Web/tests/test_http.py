@@ -39,6 +39,7 @@ class HTTPTests(unittest.TestCase):
    with self.assertRaises(urllib.error.HTTPError):req(a,'/api/action',{'rev':s['rev']-1,'action':'roll_resources'})
    s=req(a,'/api/action',{'rev':s['rev'],'action':'roll_resources','params':{'choices':['Wood','Wheat']}})
    if s['game']['pending']:s=req(a,'/api/action',{'rev':s['rev'],'action':'resolve_wild','params':{'choices':['Wood']*s['game']['pending'].count('Wild')}})
+   notice=s['game']['roll_notice'];self.assertIsNotNone(notice);self.assertEqual(req(b,'/api/state')['game']['roll_notice'],notice)
    s=req(a,'/api/action',{'rev':s['rev'],'action':'end_turn'});self.assertEqual(s['game']['current'],1)
    s=req(b,'/api/state');self.assertEqual(s['me'],1);s=req(b,'/api/action',{'rev':s['rev'],'action':'prepare'});self.assertEqual(s['game']['phase'],'Actions')
    self.assertEqual(req(b,'/api/state')['me'],1)

@@ -4,7 +4,7 @@ from unittest.mock import patch
 from collections import Counter
 import server, tunnel_supervisor as ts
 from remote_host import Gate
-from engine import SYMMETRIC_LAYOUT_COUNT
+from engine import MAP_SHAPES, MAP_SHAPE_COUNT, REGION_TYPES, ISLAND_CORE_COORDS, ISLAND_PENINSULA_COORDS
 
 class LobbyTests(unittest.TestCase):
     def setUp(self):
@@ -24,28 +24,68 @@ class LobbyTests(unittest.TestCase):
         with self.client.open(r,timeout=4) as f: return json.load(f),f.headers.get('Set-Cookie','').split(';')[0]
     def join(self,name,**extra):
         return self.req('join',dict(name=name,password='private-room-password',**extra))
-    def assert_symmetric_preview(self,state):
-        layout=dict(((r['q'],r['r']),r['resource']) for r in state['map_preview'])
-        for q,r in layout:
-            mirror=(r,q) if state['map_layout_index']%2==0 else (-r,-q)
-            self.assertEqual(layout[(q,r)],layout[mirror])
-    def test_preview_and_lock(self):
+    def test_resource_randomization_and_shape_redesign_are_separate(self):
         host,hc=self.join('Host',host_code=self.room.host_code); guest,gc=self.join('Guest')
         self.assertEqual(host['map_preview'],guest['map_preview'])
         self.assertEqual(set(Counter(x['resource'] for x in host['map_preview']).values()),{5})
         self.assertEqual(sum(x['start'] is not None for x in host['map_preview']),4)
-        self.assertEqual(host['map_layout_count'],SYMMETRIC_LAYOUT_COUNT)
-        self.assert_symmetric_preview(host)
+        self.assertEqual(host['map_shape_name'],MAP_SHAPES[0][0])
+        self.assertEqual(host['map_shape_count'],MAP_SHAPE_COUNT)
+        coordinates={(r['q'],r['r']) for r in host['map_preview']}
+        self.room.terrain=[REGION_TYPES[i%len(REGION_TYPES)] for i in range(25)]
+        randomized=[REGION_TYPES[(i+1)%len(REGION_TYPES)] for i in range(25)]
+        with self.assertRaises(urllib.error.HTTPError): self.req('randomize_map',{},gc)
         with self.assertRaises(urllib.error.HTTPError): self.req('redesign_map',{},gc)
-        new,_=self.req('redesign_map',{},hc); self.assertNotEqual(new['map_preview'],host['map_preview'])
-        self.assertEqual(new['map_layout_index'],(host['map_layout_index']+1)%SYMMETRIC_LAYOUT_COUNT)
-        self.assert_symmetric_preview(new)
-        self.assertEqual(self.req('state',cookie=gc)[0]['map_preview'],new['map_preview'])
+        with patch.object(server.Game,'random_terrain',return_value=randomized):
+            resources,_=self.req('randomize_map',{},hc)
+        self.assertEqual(resources['map_shape_index'],host['map_shape_index'])
+        self.assertEqual({(r['q'],r['r']) for r in resources['map_preview']},coordinates)
+        self.assertEqual([r['resource'] for r in resources['map_preview']],[kind[1] for kind in randomized])
+        self.assertEqual(set(Counter(r['resource'] for r in resources['map_preview']).values()),{5})
+        previous={(r['q'],r['r']):r['resource'] for r in resources['map_preview']}
+        previous_coordinates=coordinates
+        for step in range(1,MAP_SHAPE_COUNT+1):
+            expected_index=step%MAP_SHAPE_COUNT
+            redesigned,_=self.req('redesign_map',{},hc)
+            self.assertEqual(redesigned['map_shape_index'],expected_index)
+            self.assertEqual(redesigned['map_shape_name'],MAP_SHAPES[expected_index][0])
+            new_coordinates={(r['q'],r['r']) for r in redesigned['map_preview']}
+            self.assertNotEqual(new_coordinates,previous_coordinates)
+            after_redesign={(r['q'],r['r']):r['resource'] for r in redesigned['map_preview']}
+            if expected_index==MAP_SHAPE_COUNT-1:
+                self.assertEqual(set(after_redesign),set(MAP_SHAPES[expected_index][1]))
+                self.assertEqual({resource:sum(after_redesign[c]==resource for c in ISLAND_CORE_COORDS) for resource in ('Brick','Weapons','Plutonium')},{'Brick':5,'Weapons':5,'Plutonium':5})
+                self.assertEqual([tuple(after_redesign[c] for c in peninsula) for peninsula in ISLAND_PENINSULA_COORDS],[('Wheat','Wood')]*4)
+            else:
+                self.assertTrue(all(after_redesign[coord]==resource for coord,resource in previous.items() if coord in after_redesign))
+            self.assertEqual(set(Counter(after_redesign.values()).values()),{5})
+            self.assertEqual(sum(r['start'] is not None for r in redesigned['map_preview']),4)
+            self.assertEqual(self.req('state',cookie=gc)[0]['map_preview'],redesigned['map_preview'])
+            previous=after_redesign
+            previous_coordinates=new_coordinates
         self.req('claim',{'species':'Cows'},hc); self.req('claim',{'species':'Sheep'},gc)
         game,_=self.req('start',{},hc)
-        self.assertEqual([(r['q'],r['r'],r['resource']) for r in game['game']['regions']],[(r['q'],r['r'],r['resource']) for r in new['map_preview']])
+        self.assertEqual([(r['q'],r['r'],r['resource']) for r in game['game']['regions']],[(r['q'],r['r'],r['resource']) for r in redesigned['map_preview']])
+        self.assertEqual(game['game']['starting_coords'],[f"{r['q']},{r['r']}" for r in sorted(redesigned['map_preview'],key=lambda x:x['start'] if x['start'] is not None else 99) if r['start'] is not None])
         with self.assertRaises(urllib.error.HTTPError): self.req('redesign_map',{},hc)
+        with self.assertRaises(urllib.error.HTTPError): self.req('randomize_map',{},hc)
         anon,_=self.req('state'); self.assertNotIn('map_preview',anon); self.assertNotIn('recovery_code',anon)
+    def test_mutation_settings_are_host_only_and_locked_at_start(self):
+        host,hc=self.join('Host',host_code=self.room.host_code);guest,gc=self.join('Guest')
+        settings={'enabled':True,'count':2,'allow_duplicates':False,'double_switch':True}
+        with self.assertRaises(urllib.error.HTTPError):self.req('mutation_settings',settings,gc)
+        with self.assertRaises(urllib.error.HTTPError):self.req('mutation_settings',{**settings,'count':3},hc)
+        updated,_=self.req('mutation_settings',settings,hc)
+        self.assertTrue(updated['mutation_enabled'])
+        self.assertEqual(updated['mutation_count'],2)
+        self.assertTrue(updated['double_mutation_switch'])
+        self.req('claim',{'species':'Cows'},hc);self.req('claim',{'species':'Sheep'},gc)
+        started,_=self.req('start',{},hc)
+        self.assertEqual(started['game']['mutation_count'],2)
+        self.assertTrue(started['game']['double_mutation_switch'])
+        self.assertEqual(started['game']['setup']['stage'],'roll')
+        self.assertEqual(self.room.game.setup['roll_size'],2)
+        with self.assertRaises(urllib.error.HTTPError):self.req('mutation_settings',settings,hc)
     def test_recover_across_changed_origin(self):
         h,hc=self.join('Host',host_code=self.room.host_code); g,gc=self.join('Guest')
         self.assertNotEqual(h['recovery_code'],g['recovery_code'])

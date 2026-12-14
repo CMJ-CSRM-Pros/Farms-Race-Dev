@@ -1,6 +1,7 @@
 import unittest, random
+from collections import Counter
 from unittest.mock import patch
-from engine import Game, MAX_HERDS_PER_PLAYER, MUTATIONS, SPY_DECK_TEMPLATE, VP_CARDS, BARN_COST, ARMORY_COST, SPY_COST, NUKE_COST, RESOURCE_TYPES, SYMMETRIC_LAYOUT_COUNT
+from engine import Game, MAX_HERDS_PER_PLAYER, MUTATIONS, SPY_DECK_TEMPLATE, VP_CARDS, BARN_COST, ARMORY_COST, SPY_COST, NUKE_COST, RESOURCE_TYPES, REGION_TYPES, MAP_SHAPES, MAP_SHAPE_COUNT, ISLAND_CORE_COORDS, ISLAND_PENINSULA_COORDS
 
 class GameTests(unittest.TestCase):
     def setUp(self):
@@ -21,11 +22,58 @@ class GameTests(unittest.TestCase):
         g=self.g;self.g.players[1].spy_cards=['Pocket Nuke'];g.players[1].resources['Wood']=3;self.d.human_token=2
         s=g.snapshot(0);self.assertIsNone(s['players'][1]['spies']);self.assertIsNone(s['players'][1]['resources']);self.assertEqual(next(r for r in s['regions'] if r['id']=='-1,0')['humans'],'?')
         self.assertEqual(g.snapshot(1)['players'][1]['spies'],['Pocket Nuke'])
+    def test_player_trade_visibility_pause_and_atomic_exchange(self):
+        g=self.g;g.players[1].resources['Wheat']=2;g.players[2].resources['Wood']=3;status=g.status;log_count=len(g.turn_log)
+        g.action(1,'player_trade_offer',{'target':2,'give':{'Wheat':2},'receive':{'Wood':3}})
+        self.assertTrue(g.snapshot(0)['trade_pending']);self.assertIsNone(g.snapshot(0)['trade_offer'])
+        self.assertFalse(g.snapshot(3)['trade_pending'])
+        self.assertEqual(g.status,status);self.assertEqual(len(g.turn_log),log_count)
+        self.assertEqual(g.snapshot(1)['trade_offer']['receive'],{'Wood':3})
+        self.assertEqual(g.snapshot(2)['trade_offer']['proposer_name'],'Sheep')
+        with self.assertRaisesRegex(ValueError,'turn is paused'):
+            g.action(0,'prepare',{})
+        g.phase='Actions';g.players[0].resources['Wheat']=3
+        g.action(0,'trade',{'give':'Wheat','receive':'Brick'})
+        self.assertIsNotNone(g.trade_offer)
+        g.action(2,'player_trade_accept',{})
+        self.assertIsNone(g.trade_offer)
+        self.assertEqual(g.players[1].resources['Wood'],3)
+        self.assertEqual(g.players[2].resources['Wheat'],2)
+    def test_public_trade_counter_is_visible_but_only_original_offeror_can_accept(self):
+        g=self.g;g.players[1].resources['Wheat']=1;g.players[2].resources.update(Brick=2,Wood=1)
+        g.action(1,'player_trade_offer',{'target':None,'give':{'Wheat':1},'receive':{'Wood':1}})
+        self.assertTrue(g.snapshot(3)['trade_offer']['broadcast'])
+        g.action(2,'player_trade_counter',{'give':{'Brick':2},'receive':{'Wheat':1}})
+        self.assertEqual(g.snapshot(3)['trade_offer']['target'],1)
+        self.assertFalse(g.snapshot(3)['trade_offer']['can_respond'])
+        with self.assertRaisesRegex(ValueError,'not eligible'):
+            g.action(3,'player_trade_accept',{})
+        g.action(1,'player_trade_accept',{})
+        self.assertEqual(g.players[1].resources['Brick'],2)
+        self.assertEqual(g.players[2].resources['Wheat'],1)
+    def test_player_trade_validates_resource_bundles_and_rejects_ai(self):
+        g=self.g;g.players[1].resources['Wheat']=1;g.players[2].resources['Wood']=1
+        with self.assertRaisesRegex(ValueError,'valid resource'):
+            g.action(1,'player_trade_offer',{'target':2,'give':{'Invalid':1},'receive':{'Wood':1}})
+        g.players[2].is_ai_slot=True
+        with self.assertRaisesRegex(ValueError,'outside the active turn'):
+            g.action(2,'player_trade_offer',{'target':1,'give':{'Wood':1},'receive':{'Wheat':1}})
+    def test_player_trade_stops_ai_turn_progression(self):
+        g=self.g;g.players[0].is_ai_slot=True;g.players[1].resources['Wheat']=1;g.players[2].resources['Wood']=1
+        g.action(1,'player_trade_offer',{'target':2,'give':{'Wheat':1},'receive':{'Wood':1}})
+        phase=g.phase;herds=g.total_herds(0)
+        g.ai_step()
+        self.assertEqual(g.phase,phase);self.assertEqual(g.total_herds(0),herds)
     def test_spectator_battle_report_is_read_only_and_shows_human_casualties(self):
         g=self.g;self.c.human_token=2;self.c.add_herds(0,1);g.begin_battle(0,self.c,None,self.a)
         with patch.object(g,'roll_combat_dice',side_effect=[(['Hit'],1),(['Blank','Blank'],0)]):g.combat_exchange(0,self.c,None,self.a)
         participant=g.snapshot(0)['battle'];spectator=g.snapshot(2)
         self.assertEqual((participant['humans_before'],participant['humans_after']),(2,1))
+        self.assertEqual({p['id'] for p in participant['properties_before']},{'0,0','0,1'})
+        before={p['id']:p for p in participant['properties_before']}
+        after={p['id']:p for p in participant['properties_after']}
+        self.assertEqual(before['0,1']['healthy'][0],1)
+        self.assertEqual(after['0,1']['humans'],1)
         self.assertEqual(spectator['battle']['id'],participant['id'])
         self.assertNotIn('my_role',spectator['battle_flow'])
         self.assertNotIn('my_ready',spectator['battle_flow'])
@@ -58,6 +106,27 @@ class GameTests(unittest.TestCase):
         with self.assertRaises(ValueError):g.action(0,'resolve_wild',{'choices':['Wood','Wheat']})
         g.action(0,'resolve_wild',{'choices':['Wood','Wood']});self.assertEqual(g.phase,'Discard')
         g.action(0,'end_turn',{});self.assertEqual(g.current_player_index,1)
+    def test_wild_roll_benefits_include_parasitic_adjacent_resources(self):
+        g=self.g;g.players[0].mutation='Parasitic';self.a.resource='Wheat';self.b.resource='Wood';g.pending_dice=['Wild']
+        benefits=g.snapshot(0)['wild_benefits']
+        self.assertEqual(benefits['Wheat'],1)
+        self.assertEqual(benefits['Wood'],1)
+        self.assertEqual(benefits['Plutonium'],0)
+        self.assertIsNone(g.snapshot(1)['wild_benefits'])
+    def test_resource_roll_notice_reports_each_players_actual_gains(self):
+        g=self.g;self.a.resource='Wheat';self.b.resource='Wood';g.players[2].mutation='Lucky'
+        with patch('engine.random.choice',return_value='Brick'):
+            g.finish_production(['Wheat','Wild'],['Wheat','Wood'])
+        notices=[g.snapshot(i)['roll_notice'] for i in range(3)]
+        self.assertEqual(notices[0],notices[1])
+        self.assertEqual(notices[1],notices[2])
+        self.assertEqual(notices[0]['dice'],['Wheat','Wild'])
+        self.assertEqual(notices[0]['resolved'],['Wheat','Wood'])
+        players={p['index']:p for p in notices[0]['players']}
+        self.assertEqual(players[0]['gains'],{'Wheat':1})
+        self.assertEqual(players[1]['gains'],{'Wood':1})
+        self.assertEqual(players[2]['gains'],{'Brick':1})
+        self.assertEqual(players[2]['lucky_bonus'],{'Brick':1})
     def test_zombie_own_losses_retreat(self):
         g=self.g;self.prepare('Zombie');self.c.human_token=1;self.a.healthy_herds[0]=1;self.a.injured_herds[0]=1;g.reset_ready(0)
         with patch.object(g,'roll_combat_dice',side_effect=[(['Blank','Blank'],0),(['Hit'],1)]):g.action(0,'move',{'source':'0,0','target':'0,1','count':2})
@@ -177,17 +246,36 @@ class GameTests(unittest.TestCase):
         self.assertEqual(player['vp'],7)
         self.assertEqual(player['vp_breakdown'],{'barns':1,'armories':1,'conquest_tokens':2,'nukiest_award':1})
         self.assertNotIn('spy',player['vp_breakdown'])
-    def test_symmetric_layouts_are_balanced_distinct_and_mirrored(self):
-        coords=[(q,r) for r in range(-2,3) for q in range(-2,3)]
-        layouts=[Game.symmetric_terrain(i) for i in range(SYMMETRIC_LAYOUT_COUNT)]
-        self.assertEqual(len({tuple(layout) for layout in layouts}),SYMMETRIC_LAYOUT_COUNT)
-        for i,layout in enumerate(layouts):
-            by_coord=dict(zip(coords,layout))
-            for resource in RESOURCE_TYPES:
-                self.assertEqual(sum(kind[1]==resource for kind in layout),5)
-            for q,r in coords:
-                mirror=(r,q) if i%2==0 else (-r,-q)
-                self.assertEqual(by_coord[(q,r)],by_coord[mirror])
+    def test_map_shapes_are_distinct_symmetric_and_have_four_start_sites(self):
+        self.assertEqual([shape[0] for shape in MAP_SHAPES],['Rhombus','Circle','Rectangle','Island'])
+        self.assertEqual(MAP_SHAPE_COUNT,4)
+        self.assertEqual(len({shape[1] for shape in MAP_SHAPES}),MAP_SHAPE_COUNT)
+        for index,(_,coords,starts) in enumerate(MAP_SHAPES):
+            self.assertEqual(len(coords),25)
+            self.assertEqual(len(set(coords)),25)
+            self.assertEqual(set(coords),{(-q,-r) for q,r in coords})
+            self.assertEqual(len(starts),4)
+            self.assertEqual(len(set(starts)),4)
+            self.assertTrue(set(starts).issubset(coords))
+            terrain=Game.random_terrain()
+            self.assertEqual([sum(kind==resource for kind in terrain) for resource in REGION_TYPES],[5]*5)
+            game=Game({},terrain=terrain,map_shape_index=index)
+            self.assertEqual([(r.q,r.r) for r in game.regions],list(coords))
+            self.assertEqual(game.starting_coords(),list(starts))
+    def test_island_map_preserves_core_resources_and_equal_peninsulas(self):
+        terrain=Game.island_terrain()
+        by_coordinate=dict(zip(MAP_SHAPES[3][1],terrain))
+        self.assertEqual(len(ISLAND_CORE_COORDS),17)
+        self.assertEqual(len(MAP_SHAPES[3][1]),25)
+        for resource in ('Brick','Weapons','Plutonium'):
+            self.assertEqual(sum(by_coordinate[coord][1]==resource for coord in ISLAND_CORE_COORDS),5)
+        peninsula_patterns=[]
+        for peninsula in ISLAND_PENINSULA_COORDS:
+            peninsula_patterns.append(tuple(by_coordinate[coord][1] for coord in peninsula))
+        self.assertEqual(peninsula_patterns,[('Wheat','Wood')]*4)
+        self.assertEqual(set(Counter(kind[1] for kind in terrain).values()),{5})
+    def test_invalid_map_shape_is_rejected(self):
+        with self.assertRaises(ValueError): Game({},map_shape_index=MAP_SHAPE_COUNT)
     def test_armories_vp_and_other_bonuses_are_in_visible_score(self):
         g=self.g
         self.a.barn_owner=None;self.a.armory_owner=0
@@ -197,16 +285,69 @@ class GameTests(unittest.TestCase):
         g=self.g;self.prepare()
         self.b.healthy_herds={1:0}
         self.b.barn_owner=1
-        with self.assertRaises(ValueError):
-            g.action(0,'start_battle',{'target':'1,0','forces':[{'source':'0,0','count':1}]})
         with patch.object(g,'roll_combat_dice',side_effect=AssertionError('undefended capture must not roll combat')):
-            g.action(0,'move',{'source':'0,0','target':'1,0','count':1})
+            g.action(0,'start_battle',{'target':'1,0','forces':[{'source':'0,0','count':1}]})
         self.assertIsNone(g.battle_context)
         self.assertEqual(self.b.total_herds(0),1)
         self.assertEqual(self.b.controlling_player(),0)
         self.assertIsNone(self.b.barn_owner)
         self.assertEqual(g.players[0].vp_tokens,1)
         self.assertTrue(self.b.turmoil)
+    def test_staged_capture_from_multiple_sources_raze_once_and_award_once(self):
+        g=self.g;self.prepare();self.b.healthy_herds={1:0};self.b.armory_owner=1;self.c.add_herds(0,1);g.ready[self.c]=[1,0]
+        g.action(0,'start_battle',{'target':'1,0','forces':[{'source':'0,0','count':1},{'source':'0,1','count':1}]})
+        self.assertIsNone(g.battle_context)
+        self.assertEqual(self.b.total_herds(0),2)
+        self.assertEqual(self.b.controlling_player(),0)
+        self.assertIsNone(self.b.armory_owner)
+        self.assertEqual(g.players[0].vp_tokens,1)
+        self.assertTrue(self.b.turmoil)
+    def test_multiple_mutation_effects_are_available_together(self):
+        g=self.g;self.prepare();p=g.players[0];p.mutation=['Lucky','Hyper-Intelligent']
+        p.resources['Wheat']=2;p.resources['Wood']=2
+        g.action(0,'trade',{'give':'Wheat','receive':'Brick'})
+        self.assertEqual(p.resources['Wheat'],0)
+        self.assertEqual(p.resources['Brick'],1)
+        self.assertTrue(p.has_mutation('Lucky'))
+        self.assertTrue(p.has_mutation('Hyper-Intelligent'))
+    def test_double_roll_tiebreak_and_mutation_swap_requires_acceptance(self):
+        slots={'Cows':'Cows','Sheep':'Sheep','Pigs':'Pigs','Chickens':'Chickens'}
+        g=Game(slots,draft=True,mutation_count=2,double_mutation_switch=True)
+        rolls=iter([1,1,1,1,1,3,1,5,2,3,3,3])
+        with patch('engine.random.randint',side_effect=lambda a,b:next(rolls)):
+            for idx in range(4):g.action(idx,'setup_roll',{})
+            self.assertEqual(g.setup['pending'],[0,1])
+            g.action(0,'setup_roll',{});g.action(1,'setup_roll',{})
+        self.assertEqual(g.setup['stage'],'choose')
+        self.assertEqual(g.setup['doubles'],[0,1])
+        self.assertEqual(g.setup['order'],[0,1,2,3])
+        for idx in g.setup['order']:
+            g.action(idx,'setup_choose',{'region':f'{g.starting_coords()[idx][0]},{g.starting_coords()[idx][1]}'})
+        self.assertEqual(g.setup['stage'],'mutation_switch')
+        proposer_mutation=g.mutation_names(g.players[0])[0]
+        target_mutation=g.mutation_names(g.players[2])[0]
+        g.action(0,'mutation_switch',{'choice':'player','mutation':proposer_mutation,'target':2,'target_mutation':target_mutation})
+        with self.assertRaisesRegex(ValueError,'accept or decline'):
+            g.action(1,'mutation_switch',{'choice':'keep'})
+        g.action(2,'mutation_switch_response',{'choice':'accept'})
+        self.assertIn(target_mutation,g.mutation_names(g.players[0]))
+        self.assertIn(proposer_mutation,g.mutation_names(g.players[2]))
+        self.assertEqual(g.setup['switch_pending'],[1])
+        g.action(1,'mutation_switch',{'choice':'keep'})
+        self.assertIsNone(g.setup)
+    def test_double_roll_bank_switch_draws_an_unassigned_mutation(self):
+        slots={'Cows':'Cows','Sheep':'Sheep','Pigs':'Pigs','Chickens':'Chickens'}
+        g=Game(slots,draft=True,double_mutation_switch=True)
+        rolls=iter([2,2,1,2,2,3,1,5])
+        with patch('engine.random.randint',side_effect=lambda a,b:next(rolls)):
+            for idx in range(4):g.action(idx,'setup_roll',{})
+        for idx in g.setup['order']:
+            g.action(idx,'setup_choose',{'region':f'{g.starting_coords()[idx][0]},{g.starting_coords()[idx][1]}'})
+        old=g.players[0].mutation;available=next(name for name in MUTATIONS if all(name not in g.mutation_names(p) for p in g.players))
+        with patch('engine.random.choice',side_effect=lambda values:available if available in values else values[0]):
+            g.action(0,'mutation_switch',{'choice':'bank','mutation':old})
+        self.assertEqual(g.players[0].mutation,available)
+        self.assertIsNone(g.setup)
     def test_undefended_capture_in_turmoil_does_not_award_a_second_vp(self):
         g=self.g;self.prepare()
         self.b.healthy_herds={1:0};self.b.barn_owner=1;self.b.turmoil=True

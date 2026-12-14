@@ -1,6 +1,7 @@
 """Headless browser engine extracted from Farms Race V7. Desktop UI/network code omitted."""
 import random
 import time
+from uuid import uuid4
 
 
 SPECIES = [
@@ -44,7 +45,38 @@ REGION_TYPES = [
     ("Power Plant", "Plutonium"),
 ]
 
-SYMMETRIC_LAYOUT_COUNT = 8
+RHOMBUS_COORDS = tuple((q, r) for r in range(-2, 3) for q in range(-2, 3))
+CIRCLE_COORDS = tuple(sorted(
+    {(q, r) for q in range(-2, 3) for r in range(-2, 3) if max(abs(q), abs(r), abs(q + r)) <= 2}
+    | {(2, 1), (-1, 3), (-3, 2), (-2, -1), (1, -3), (3, -2)},
+    key=lambda coord: (coord[1], coord[0]),
+))
+RECTANGLE_COORDS = tuple(sorted(
+    {(q, r) for r, start, stop in ((-2, -1, 4), (-1, -2, 3), (0, -2, 3), (1, -2, 3), (2, -3, 2)) for q in range(start, stop)},
+    key=lambda coord: (coord[1], coord[0]),
+))
+ISLAND_CORE_COORDS = tuple(sorted(
+    {(q, r) for q in range(-2, 3) for r in range(-2, 3) if max(abs(q), abs(r), abs(q + r)) <= 2}
+    - {(2, -2), (-2, 2)},
+    key=lambda coord: (coord[1], coord[0]),
+))
+ISLAND_PENINSULA_COORDS = (
+    ((3, 0), (4, 0)),
+    ((0, 3), (0, 4)),
+    ((-3, 0), (-4, 0)),
+    ((0, -3), (0, -4)),
+)
+ISLAND_COORDS = tuple(sorted(
+    set(ISLAND_CORE_COORDS).union(*(set(peninsula) for peninsula in ISLAND_PENINSULA_COORDS)),
+    key=lambda coord: (coord[1], coord[0]),
+))
+MAP_SHAPES = (
+    ("Rhombus", RHOMBUS_COORDS, ((-2, -2), (2, -2), (-2, 2), (2, 2))),
+    ("Circle", CIRCLE_COORDS, ((-2, -1), (3, -2), (-3, 2), (2, 1))),
+    ("Rectangle", RECTANGLE_COORDS, ((-1, -2), (3, -2), (-3, 2), (1, 2))),
+    ("Island", ISLAND_COORDS, ((4, 0), (0, 4), (-4, 0), (0, -4))),
+)
+MAP_SHAPE_COUNT = len(MAP_SHAPES)
 
 REGION_LABEL_COLORS = {
     "Fields": "#F3CA4E",
@@ -153,31 +185,33 @@ class Player:
 
     def payment_options(self, cost):
         normal = dict(cost)
-        if self.mutation == "Deranged":
-            return []  # arbitrary mixture, validated by pay
         options = [normal]
-        if self.mutation == "Hyper-Intelligent":
+        if self.has_mutation("Hyper-Intelligent"):
             options += [{r: 4} for r in RESOURCE_TYPES]
         return [x for x in options if all(self.resources.get(r, 0) >= n for r,n in x.items())]
 
     def can_afford(self, cost):
-        return self.total_resources() >= sum(cost.values()) + 1 if self.mutation == "Deranged" else bool(self.payment_options(cost))
+        return bool(self.payment_options(cost)) or (
+            self.has_mutation("Deranged") and self.total_resources() >= sum(cost.values()) + 1
+        )
 
     def pay(self, cost, payment=None):
         if not self.can_afford(cost): return False
         if payment is None:
-            if self.mutation == "Deranged":
+            if self.has_mutation("Deranged") and not self.payment_options(cost):
                 payment = {}; left = sum(cost.values()) + 1
                 for r in sorted(RESOURCE_TYPES, key=lambda r:self.resources[r], reverse=True):
                     n=min(left,self.resources[r]); payment[r]=n; left-=n
             else: payment=self.payment_options(cost)[0]
         if not isinstance(payment,dict) or any(r not in RESOURCE_TYPES or type(n) is not int or n<0 or n>self.resources[r] for r,n in payment.items()): return False
         payment={r:n for r,n in payment.items() if n}
-        if self.mutation == "Deranged":
-            if sum(payment.values()) != sum(cost.values())+1: return False
-        elif payment not in self.payment_options(cost): return False
+        deranged_payment = self.has_mutation("Deranged") and sum(payment.values()) == sum(cost.values()) + 1
+        if not deranged_payment and payment not in self.payment_options(cost): return False
         for r,n in payment.items(): self.resources[r]-=n
         return True
+
+    def has_mutation(self, name):
+        return name in self.mutation if isinstance(self.mutation, (list, tuple, set)) else self.mutation == name
 
     def gain(self, resource, amount=1):
         if resource in self.resources:
@@ -307,13 +341,21 @@ class Game:
 
 
     def assign_mutations(self):
-        available = MUTATIONS[:]
-        random.shuffle(available)
-        for player in self.players:
-            player.mutation = available.pop()
+        if self.allow_duplicate_mutations:
+            assignments = [random.sample(MUTATIONS, self.mutation_count) for _ in self.players]
+        else:
+            available = MUTATIONS[:]
+            random.shuffle(available)
+            assignments = [
+                [available.pop() for _ in range(self.mutation_count)]
+                for _ in self.players
+            ]
+        for player, mutations in zip(self.players, assignments):
+            player.mutation = mutations[0] if self.mutation_count == 1 else mutations
+        self.mutations_assigned = True
 
     def place_human_tokens(self):
-        # Four corner regions are starting spaces and do not get human tokens.
+        # Starting regions do not receive human tokens.
         for region in self.regions:
             if (region.q, region.r) in self.starting_coords():
                 region.human_token = None
@@ -323,7 +365,7 @@ class Game:
                 region.human_revealed = False
 
     def starting_coords(self):
-        return [(-2, -2), (2, -2), (-2, 2), (2, 2)]
+        return list(self.map_starting_coordinates)
 
     def place_starting_building_and_herds(self, player_index, region):
         region.starting_player = player_index
@@ -331,11 +373,11 @@ class Game:
         region.add_herds(player_index, 2, healthy=True)
         region.human_token = None
         region.human_revealed = False
-        if self.players[player_index].mutation == "Adorable": region.human_token=random.choice([1,2,2,3])
-        if self.players[player_index].mutation == "Insecure": self.players[player_index].gain("Plutonium")
+        if self.players[player_index].has_mutation("Adorable"): region.human_token=random.choice([1,2,2,3])
+        if self.players[player_index].has_mutation("Insecure"): self.players[player_index].gain("Plutonium")
 
         # Blue-Blooded mutation gets armory instead of barn and extra herd.
-        if self.players[player_index].mutation == "Blue-Blooded":
+        if self.players[player_index].has_mutation("Blue-Blooded"):
             region.barn_owner = None
             region.armory_owner = player_index
             region.add_herds(player_index, 1, healthy=True)
@@ -404,7 +446,7 @@ class Game:
                 if building_owner==idx:
                     self.add_herds_with_supply_cap(idx,region,1,healthy=True)
 
-        self.flying_open = self.players[idx].mutation == "Flying"
+        self.flying_open = self.players[idx].has_mutation("Flying")
         self.reset_ready(idx)
         return cleared_turmoil
 
@@ -412,20 +454,20 @@ class Game:
         self.ready={r:[r.healthy_herds.get(idx,0),r.injured_herds.get(idx,0)] for r in self.regions}
 
     def redistrib(self, idx, source, target, count):
-        if not self.flying_open or self.players[idx].mutation!='Flying' or source is target or source.controlling_player()!=idx or target.controlling_player()!=idx or type(count) is not int or not 1<=count<=source.total_herds(idx): return False
+        if not self.flying_open or not self.players[idx].has_mutation('Flying') or source is target or source.controlling_player()!=idx or target.controlling_player()!=idx or type(count) is not int or not 1<=count<=source.total_herds(idx): return False
         h=min(count,source.healthy_herds.get(idx,0)); n=count-h
         source.healthy_herds[idx]=source.healthy_herds.get(idx,0)-h; source.injured_herds[idx]=source.injured_herds.get(idx,0)-n; source.cleanup()
         target.add_herds(idx,h); target.add_herds(idx,n,False); target.cleanup(); self.reset_ready(idx); return True
 
     def damage_in_combat(self, idx, region, damage, retreat, lines):
         losses=region.damage_herds(idx,damage)
-        if losses and self.players[idx].mutation=='Zombie' and retreat is not None:
+        if losses and self.players[idx].has_mutation('Zombie') and retreat is not None:
             retreat.add_herds(idx,losses,False)
             lines.append(f'{self.players[idx].species}: {losses} dying herds escaped as injured survivors (Zombie).')
         return losses
 
     def regenerate(self, idx, region, lines):
-        if self.players[idx].mutation=='Regenerative':
+        if self.players[idx].has_mutation('Regenerative'):
             n=region.injured_herds.get(idx,0)
             while region.heal_herd(idx): pass
             if n: lines.append(f'{self.players[idx].species}: Regenerative healed {n} surviving herds.')
@@ -466,7 +508,7 @@ class Game:
             reward='gained 1 conquest VP; Turmoil placed.' if awarded_vp else 'gained no conquest VP because the region was already in Turmoil.'
             self.last_roll_text=f'{self.players[idx].species} conquered an undefended property and {reward}'
             self.add_log(self.last_roll_text)
-        elif enemy or (owner is None and target.human_token and self.players[idx].mutation!='Adorable'):
+        elif enemy or (owner is None and target.human_token and not self.players[idx].has_mutation('Adorable')):
             self.resolve_combat(idx,target,owner,source,[(source,moving_h,moving_n)]); self.turn_attacked_regions.add(target); target.attacked_this_turn=True
         elif target.human_token and owner is None:
             self.last_roll_text='Adorable: humans welcomed the herds without a fight.'; self.add_log(self.last_roll_text)
@@ -484,13 +526,26 @@ class Game:
     def begin_battle(self, a, region, d, origin, source_allocations=None):
         origins=source_allocations or ([(origin,0,0)] if origin is not None else [])
         self.battle_context=dict(attacker=a, region=region, defender=d, origin=origin, origins=origins, round=0, regen_used=set(), exchanges=[], stage='resolving', ready={}, deadline=None)
+        self.battle_context['properties_before']=self.battle_property_snapshots(self.battle_context)
         region.battle_active=True; region.battle_defender=d
+
+    def battle_property_snapshots(self, context):
+        target=context['region']; regions=[target]+[source for source,_,_ in context['origins']]; seen=set(); snapshots=[]
+        for region in regions:
+            coordinate=(region.q,region.r)
+            if coordinate in seen: continue
+            seen.add(coordinate)
+            snapshots.append(dict(id=f'{region.q},{region.r}',q=region.q,r=region.r,target=region is target,
+                terrain=region.region_type,resource=region.resource,owner=region.controlling_player(),
+                healthy=region.healthy_herds.copy(),injured=region.injured_herds.copy(),
+                humans=region.human_token,barn=region.barn_owner,armory=region.armory_owner,turmoil=region.turmoil))
+        return snapshots
 
     def resolve_combat(self, attacker_idx, region, defender_idx, origin_region=None, source_allocations=None):
         a=attacker_idx; d=defender_idx if defender_idx!=a else None
         self.begin_battle(a,region,d,origin_region,source_allocations)
         for i in (a,d):
-            if i is not None and self.players[i].mutation=='Regenerative' and region.injured_herds.get(i,0)>0:
+            if i is not None and self.players[i].has_mutation('Regenerative') and region.injured_herds.get(i,0)>0:
                 if self.players[i].is_ai_slot:
                     self.regenerate(i,region,[])
                     return self.combat_exchange(a,region,d,origin_region,regen_used=i)
@@ -499,6 +554,9 @@ class Game:
         return self.combat_exchange(a,region,d,origin_region)
 
     def battle_record(self, **result):
+        if self.battle_context is not None:
+            result['properties_before']=self.battle_context['properties_before']
+            result['properties_after']=self.battle_property_snapshots(self.battle_context)
         self.battle_serial+=1
         self.last_battle=dict(id=self.battle_serial, **result)
         for idx in (result['attacker'],result['defender']):
@@ -545,7 +603,7 @@ class Game:
             region.injured_herds[idx]=before_injured-injured_killed+wounded
             region.cleanup()
         casualties=killed_healthy+injured_killed
-        escaped=casualties if casualties and self.players[idx].mutation=='Zombie' and retreat is not None else 0
+        escaped=casualties if casualties and self.players[idx].has_mutation('Zombie') and retreat is not None else 0
         if escaped:
             retreat.add_herds(idx,escaped,False)
         return dict(wounded=wounded,killed_healthy=killed_healthy,killed_injured=injured_killed,escaped=escaped)
@@ -610,7 +668,7 @@ class Game:
         dloss=sum(pending['damage_results'].get(d,{}).get(k,0) for k in ('killed_healthy','killed_injured')) if d is not None else 0
         retreat=pending['retreat']; dretreat=pending['defender_retreat']
         for i in (a,d):
-            if i is not None and i not in ctx['regen_used'] and self.players[i].mutation=='Regenerative' and region.injured_herds.get(i,0):
+            if i is not None and i not in ctx['regen_used'] and self.players[i].has_mutation('Regenerative') and region.injured_herds.get(i,0):
                 self.regenerate(i,region,lines); ctx['regen_used'].add(i)
         after_a=dict(healthy=region.healthy_herds.get(a,0),injured=region.injured_herds.get(a,0))
         after_d=dict(healthy=region.healthy_herds.get(d,0),injured=region.injured_herds.get(d,0)) if d is not None else dict(healthy=0,injured=0)
@@ -792,7 +850,7 @@ class Game:
         controlled = [n for n in self.neighbors(from_region) if n.controlling_player() == player_idx]
         if controlled:
             return random.choice(controlled)
-        empty = [n for n in self.neighbors(from_region) if n.controlling_player() is None and (n.human_token is None or self.players[player_idx].mutation=="Adorable")]
+        empty = [n for n in self.neighbors(from_region) if n.controlling_player() is None and (n.human_token is None or self.players[player_idx].has_mutation("Adorable"))]
         if empty:
             return random.choice(empty)
         return None
@@ -821,7 +879,7 @@ class Game:
 
     def strike(self,region,attacker,pocket=False,allow_response=True):
         victim=region.controlling_player()
-        if victim is not None and victim!=attacker and (self.spy_ready(victim,'Hacking') or (pocket and (region.total_herds(victim)>0 or region.human_token) and self.players[victim].mutation!='Radioactive')):
+        if victim is not None and victim!=attacker and (self.spy_ready(victim,'Hacking') or (pocket and (region.total_herds(victim)>0 or region.human_token) and not self.players[victim].has_mutation('Radioactive'))):
             self.events.append(dict(kind='strike',idx=victim,attacker=attacker,region=region,pocket=pocket)); self.status='Waiting for nuclear defense.'
         else:
             self.finish_strike(region,attacker,pocket,victim,False,None,allow_response)
@@ -833,7 +891,7 @@ class Game:
             turn_idx=self.current_player_index
             old_h=r.healthy_herds.get(turn_idx,0); old_n=r.injured_herds.get(turn_idx,0)
             for i,p in enumerate(self.players):
-                if p.mutation=='Radioactive': continue
+                if p.has_mutation('Radioactive'): continue
                 if pocket:
                     if allocation is not None and i==victim:
                         ik,hk,hi,hd=allocation; human_damage=hd
@@ -847,13 +905,13 @@ class Game:
                     h=r.healthy_herds.pop(i,0); r.injured_herds.pop(i,None)
                     if h: r.injured_herds[i]=h
                 r.cleanup()
-            if r.human_token and not (victim is not None and self.players[victim].mutation=='Radioactive'):
+            if r.human_token and not (victim is not None and self.players[victim].has_mutation('Radioactive')):
                 r.human_token=max(0,r.human_token-human_damage) or None; r.human_revealed=bool(r.human_token)
             if r in self.ready:
                 i=self.current_player_index; h,n=self.ready[r]
                 new_h=r.healthy_herds.get(i,0); new_n=r.injured_herds.get(i,0)
-                if not pocket and self.players[i].mutation!='Radioactive': self.ready[r]=[0,min(h,new_n)]
-                elif pocket and self.players[i].mutation!='Radioactive':
+                if not pocket and not self.players[i].has_mutation('Radioactive'): self.ready[r]=[0,min(h,new_n)]
+                elif pocket and not self.players[i].has_mutation('Radioactive'):
                     if allocation is not None and i==victim: ik,hk,hi,_=allocation
                     else:
                         # Default applies damage to injured herds first, then healthy.
@@ -905,7 +963,7 @@ class Game:
                 if not self.spy_ready(idx,'Hacking'): raise ValueError('Hacking unavailable.')
                 self.consume_spy(idx,'Hacking')
             elif choice=='accept':
-                if pocket and p.mutation!='Radioactive':
+                if pocket and not p.has_mutation('Radioactive'):
                     h=r.healthy_herds.get(idx,0); n=r.injured_herds.get(idx,0); a=data.get('allocation')
                     if a is not None:
                         if not isinstance(a,list) or len(a)!=4 or any(type(x) is not int or x<0 for x in a): raise ValueError('Invalid damage allocation.')
@@ -950,7 +1008,7 @@ class Game:
     def auto_event(self):
         e=self.events[-1]; idx=e['idx']; p=self.players[idx]; kind=e['kind']; data={'choice':'pass'}
         if kind=='regen': data={'choice':'before'}
-        elif kind=='strike': data={'choice':'hack' if self.spy_ready(idx,'Hacking') and p.mutation!='Radioactive' else 'accept'}
+        elif kind=='strike': data={'choice':'hack' if self.spy_ready(idx,'Hacking') and not p.has_mutation('Radioactive') else 'accept'}
         elif kind=='hospital': data={'choice':'play'}
         elif kind=='battle':
             r=e['region']; d=e['defender']; defense=(r.total_herds(d) if d is not None else 0)+(r.human_token or 0)
@@ -1053,7 +1111,7 @@ class Game:
 
     def ai_trade(self, idx):
         p = self.players[idx]
-        rate = 2 if p.mutation == "Hyper-Intelligent" else TRADE_RATE
+        rate = 2 if p.has_mutation("Hyper-Intelligent") else TRADE_RATE
         surplus = [r for r in RESOURCE_TYPES if p.resources[r] >= rate]
         if not surplus:
             return None
@@ -1087,7 +1145,7 @@ class Game:
                 score += (strength - defense) * 2.5
                 if owner is not None:
                     score -= self.armory_count(owner) * 1.5
-                if defense == 0 or (owner is None and self.players[idx].mutation=='Adorable'):
+                if defense == 0 or (owner is None and self.players[idx].has_mutation('Adorable')):
                     score += 3
                     count = 1
                 candidates.append((score + random.random(), source, target, count))
@@ -1144,53 +1202,53 @@ class Game:
         return terrain
 
     @staticmethod
-    def symmetric_terrain(layout_index):
-        if type(layout_index) is not int or not 0<=layout_index<SYMMETRIC_LAYOUT_COUNT:
-            raise ValueError("Invalid symmetric map layout.")
-        rng=random.Random(93600+layout_index)
-        diagonal_types=REGION_TYPES[:]
-        pair_types=REGION_TYPES*2
-        rng.shuffle(diagonal_types)
-        rng.shuffle(pair_types)
-        terrain={}
-        if layout_index%2==0:
-            fixed=[(value,value) for value in range(-2,3)]
-            reflect=lambda q,r:(r,q)
-        else:
-            fixed=[(value,-value) for value in range(-2,3)]
-            reflect=lambda q,r:(-r,-q)
-        for coord,kind in zip(fixed,diagonal_types):
-            terrain[coord]=kind
-        for r in range(-2,3):
-            for q in range(-2,3):
-                coord=(q,r)
-                other=reflect(q,r)
-                if coord in terrain or coord>other:
-                    continue
-                kind=pair_types.pop()
-                terrain[coord]=kind
-                terrain[other]=kind
-        return [terrain[(q,r)] for r in range(-2,3) for q in range(-2,3)]
+    def island_terrain(randomize=False):
+        major=[REGION_TYPES[2],REGION_TYPES[3],REGION_TYPES[4]]*5
+        core=[*major,REGION_TYPES[0],REGION_TYPES[1]]
+        if randomize:
+            random.shuffle(core)
+        layout=dict(zip(ISLAND_CORE_COORDS,core))
+        for peninsula in ISLAND_PENINSULA_COORDS:
+            layout[peninsula[0]]=REGION_TYPES[0]
+            layout[peninsula[1]]=REGION_TYPES[1]
+        return [layout[coordinate] for coordinate in ISLAND_COORDS]
 
-    def __init__(self, slots, terrain=None, draft=False, turn_order_mode="default", battle_wait_mode="active"):
+    @staticmethod
+    def map_shape_data(shape_index):
+        if type(shape_index) is not int or not 0 <= shape_index < MAP_SHAPE_COUNT:
+            raise ValueError("Invalid map shape.")
+        return MAP_SHAPES[shape_index]
+
+    def __init__(self, slots, terrain=None, draft=False, turn_order_mode="default", battle_wait_mode="active", map_shape_index=0, mutation_count=1, allow_duplicate_mutations=False, double_mutation_switch=False):
         if turn_order_mode not in TURN_ORDER_MODES: raise ValueError("Invalid turn order mode.")
         if battle_wait_mode not in BATTLE_WAIT_MODES: raise ValueError("Invalid battle response mode.")
         if not draft and turn_order_mode != "default": raise ValueError("Dice-based turn order requires pre-game setup.")
+        if type(mutation_count) is not int or not 1 <= mutation_count <= 4 or (not allow_duplicate_mutations and mutation_count * 4 > len(MUTATIONS)):
+            raise ValueError("Invalid mutation distribution.")
+        if type(allow_duplicate_mutations) is not bool or type(double_mutation_switch) is not bool:
+            raise ValueError("Invalid mutation settings.")
+        self.map_shape_index=map_shape_index
+        _,self.map_coordinates,self.map_starting_coordinates=self.map_shape_data(map_shape_index)
         self.turn_order_mode=turn_order_mode; self.battle_wait_mode=battle_wait_mode; self.turn_order=list(range(4)); self.turn_order_rolls=None; self.round_roll=None
+        self.mutation_count=mutation_count; self.allow_duplicate_mutations=allow_duplicate_mutations; self.double_mutation_switch=double_mutation_switch; self.mutations_assigned=False
         self.players = [Player(species, color, icon, player_name=slots.get(species), is_ai_slot=species not in slots) for species,color,icon in SPECIES]
         self.turn_number=1; self.current_player_index=0; self.phase='Preparation'; self.game_over=False; self.winner=None
         self.turn_log=[]; self.last_roll_text='The farms are ready.'; self.status='Prepare your herds.'; self.nukiest_owner=None; self.turn_attacked_regions=set(); self.pending_dice=None
+        self.roll_game_id=uuid4().hex; self.roll_serial=0; self.roll_notice=None
         self.spy_deck=SPY_DECK_TEMPLATE[:]; random.shuffle(self.spy_deck)
         self.battle_context=None; self.last_battle=None; self.battle_serial=0; self.battle_reports={}
+        self.trade_offer=None; self.trade_serial=0
         self.events=[]; self.nuked_regions=set(); self.ready={}; self.flying_open=False; self.blackmail=None; self.turn_start_owners={}
         terrain=self.random_terrain() if terrain is None else list(terrain)
         if sorted(terrain)!=sorted(REGION_TYPES*5): raise ValueError("Invalid terrain layout.")
-        self.regions=[Region(q,r,*kind) for (q,r),kind in zip(((q,r) for r in range(-2,3) for q in range(-2,3)),terrain)]
+        if len(self.map_coordinates) != len(terrain): raise ValueError("Invalid map shape.")
+        self.regions=[Region(q,r,*kind) for (q,r),kind in zip(self.map_coordinates,terrain)]
         self.region_lookup={(r.q,r.r):r for r in self.regions}
         self.setup = None
         if draft:
-            self.phase='Setup'; self.status='Roll a six-sided die to determine corner selection order.'
-            self.setup={'stage':'roll','rolls':{i:[] for i in range(4)},'pending':list(range(4)), 'order':[], 'choices':{}}
+            roll_size=2 if double_mutation_switch else 1
+            self.phase='Setup'; self.status=f'Roll {roll_size} six-sided dice to determine starting-position selection order.'
+            self.setup={'stage':'roll','roll_size':roll_size,'rolls':{i:[] for i in range(4)},'scores':{i:[] for i in range(4)},'round_players':list(range(4)),'resolved_scores':{},'doubles':[],'pending':list(range(4)), 'order':[], 'choices':{}}
             self.advance_setup()
         else:
             self.finish_setup(dict(enumerate(self.starting_coords())))
@@ -1199,7 +1257,22 @@ class Game:
         if self.turn_order_mode != 'default':
             self.turn_order=self.setup['order'][:]
             self.turn_order_rolls=[self.setup['rolls'][i][:] for i in range(4)]
-        self.assign_mutations(); self.place_human_tokens()
+        if not self.mutations_assigned:
+            self.assign_mutations()
+        eligible=[]
+        if self.double_mutation_switch and self.setup is not None:
+            eligible=[i for i in self.setup['order'] if i in self.setup['doubles'] and not self.players[i].is_ai_slot]
+        if eligible:
+            self.setup['stage']='mutation_switch'
+            self.setup['choices']=choices.copy()
+            self.setup['switch_pending']=eligible
+            self.setup['switch_offer']=None
+            self.status=f'{self.players[eligible[0]].species}: choose whether to switch a mutation.'
+            return
+        self.complete_setup(choices)
+
+    def complete_setup(self, choices):
+        self.place_human_tokens()
         for i in range(4):
             self.place_starting_building_and_herds(i,self.region_lookup[choices[i]])
             # Starting resource compensation follows the actual first-round position.
@@ -1216,21 +1289,35 @@ class Game:
 
     @staticmethod
     def new_order_roll():
-        return {'rolls':{i:[] for i in range(4)},'pending':list(range(4)), 'order':[]}
+        return {'rolls':{i:[] for i in range(4)},'scores':{i:[] for i in range(4)},'round_players':list(range(4)),'resolved_scores':{},'pending':list(range(4)), 'order':[]}
 
     def advance_order_rolls(self,d):
-        # Each tied group rerolls independently; earlier rolls keep their priority.
         while True:
             for i in list(d['pending']):
                 if self.players[i].is_ai_slot:
-                    d['rolls'][i].append(random.randint(1,6)); d['pending'].remove(i)
+                    self.record_order_roll(d,i)
             if d['pending']: return False
             groups={}
-            for i,rolls in d['rolls'].items(): groups.setdefault(tuple(rolls),[]).append(i)
-            d['pending']=[i for group in groups.values() if len(group)>1 for i in group]
+            for i in d['round_players']: groups.setdefault(d['scores'][i][-1],[]).append(i)
+            tied=[]
+            for score,group in groups.items():
+                if len(group)>1:
+                    tied.extend(group)
+                else:
+                    d['resolved_scores'][group[0]]=score
+            d['pending']=tied
             if not d['pending']:
-                d['order']=sorted(range(4),key=lambda i:tuple(d['rolls'][i])); return True
+                d['order']=sorted(range(4),key=lambda i:tuple(d['scores'][i])); return True
+            d['round_players']=tied[:]
             self.status='Tie! Only tied factions roll again.'
+
+    def record_order_roll(self,d,idx):
+        dice=[random.randint(1,6) for _ in range(d.get('roll_size',1))]
+        d['rolls'][idx].extend(dice)
+        d['scores'][idx].append(sum(dice))
+        if d.get('roll_size')==2 and len(d['scores'][idx])==1 and dice[0]==dice[1]:
+            d.setdefault('doubles',[]).append(idx)
+        d['pending'].remove(idx)
 
     def advance_round_roll(self):
         d=self.round_roll
@@ -1244,7 +1331,7 @@ class Game:
         d=self.round_roll
         if action!='round_roll' or self.players[idx].is_ai_slot or idx not in d['pending']:
             raise ValueError('Wait for your round-order roll.')
-        d['rolls'][idx].append(random.randint(1,6)); d['pending'].remove(idx)
+        self.record_order_roll(d,idx)
         self.advance_round_roll()
 
     def round_roll_snapshot(self):
@@ -1254,34 +1341,122 @@ class Game:
 
     def advance_setup(self):
         d=self.setup
+        if d['stage']=='mutation_switch':
+            self.advance_mutation_switches()
+            return
         if d['stage']=='roll':
             if not self.advance_order_rolls(d): return
             d['stage']='choose'
         while len(d['choices'])<4:
             i=d['order'][len(d['choices'])]
-            self.status=f'{self.players[i].species}: choose an unclaimed starting corner.'
+            self.status=f'{self.players[i].species}: choose an unclaimed starting position.'
             if not self.players[i].is_ai_slot: return
             available=[c for c in self.starting_coords() if c not in d['choices'].values()]
             d['choices'][i]=random.choice(available)
-        self.add_log('Corner selection order: '+', '.join(f'{self.players[i].species} ({" / ".join(map(str,d["rolls"][i]))})' for i in d['order']))
+        self.add_log('Starting-position selection order: '+', '.join(f'{self.players[i].species} ({" / ".join(map(str,d["rolls"][i]))})' for i in d['order']))
         self.finish_setup(d['choices'])
+
+    def advance_mutation_switches(self):
+        d=self.setup
+        while d is not None and d['stage']=='mutation_switch':
+            offer=d['switch_offer']
+            if offer is not None and self.players[offer['target']].is_ai_slot:
+                d['switch_offer']=None
+                d['switch_pending'].pop(0)
+                continue
+            if not d['switch_pending']:
+                choices=d['choices']
+                self.complete_setup(choices)
+                return
+            current=d['switch_pending'][0]
+            if not self.players[current].is_ai_slot:
+                self.status=f'{self.players[current].species}: choose whether to switch a mutation.'
+                return
+            d['switch_pending'].pop(0)
+
+    @staticmethod
+    def mutation_names(player):
+        return list(player.mutation) if isinstance(player.mutation,(list,tuple)) else ([player.mutation] if player.mutation else [])
+
+    def replace_mutation(self,player_index,old,new):
+        names=self.mutation_names(self.players[player_index])
+        names[names.index(old)]=new
+        self.players[player_index].mutation=names[0] if len(names)==1 else names
+
+    def setup_mutation_switch(self,idx,action,data):
+        d=self.setup
+        offer=d['switch_offer']
+        if offer is not None:
+            if action!='mutation_switch_response' or idx!=offer['target']:
+                raise ValueError('Wait for the other player to accept or decline the mutation swap.')
+            choice=data.get('choice')
+            if choice not in ('accept','decline'):
+                raise ValueError('Accept or decline the mutation swap.')
+            if choice=='accept':
+                self.replace_mutation(offer['proposer'],offer['proposer_mutation'],offer['target_mutation'])
+                self.replace_mutation(offer['target'],offer['target_mutation'],offer['proposer_mutation'])
+                self.add_log(f'{self.players[offer["proposer"]].species} and {self.players[offer["target"]].species} swapped mutations.')
+            else:
+                self.add_log(f'{self.players[idx].species} declined a mutation swap.')
+            d['switch_offer']=None
+            d['switch_pending'].pop(0)
+            self.advance_mutation_switches()
+            return
+        if action!='mutation_switch' or not d['switch_pending'] or idx!=d['switch_pending'][0]:
+            raise ValueError('Wait for your doubles mutation-switch opportunity.')
+        choice=data.get('choice')
+        if choice=='keep':
+            d['switch_pending'].pop(0)
+            self.advance_mutation_switches()
+            return
+        current_mutation=data.get('mutation')
+        own=self.mutation_names(self.players[idx])
+        if current_mutation not in own:
+            raise ValueError('Choose one of your mutations to switch.')
+        if choice=='bank':
+            assigned={name for player in self.players for name in self.mutation_names(player)}
+            available=[name for name in MUTATIONS if name not in assigned]
+            if not available:
+                raise ValueError('No unassigned mutation is available in the bank.')
+            replacement=random.choice(available)
+            self.replace_mutation(idx,current_mutation,replacement)
+            self.add_log(f'{self.players[idx].species} drew {replacement} from the mutation bank.')
+            d['switch_pending'].pop(0)
+            self.advance_mutation_switches()
+            return
+        if choice=='player':
+            target=data.get('target')
+            if type(target) is not int or not 0<=target<len(self.players) or target==idx or self.players[target].is_ai_slot:
+                raise ValueError('Choose another human player to propose a mutation swap to.')
+            target_mutation=data.get('target_mutation')
+            if target_mutation not in self.mutation_names(self.players[target]) or target_mutation==current_mutation:
+                raise ValueError('Choose a different mutation held by that player.')
+            d['switch_offer']=dict(proposer=idx,target=target,proposer_mutation=current_mutation,target_mutation=target_mutation)
+            self.status=f'{self.players[target].species}: accept or decline a mutation swap.'
+            return
+        raise ValueError('Choose the bank, another player, or keep your mutations.')
 
     def setup_action(self, idx, action, data):
         d=self.setup
         if self.players[idx].is_ai_slot: raise ValueError('AI faction.')
+        if d['stage']=='mutation_switch':
+            self.setup_mutation_switch(idx,action,data)
+            return
         if action=='setup_roll' and d['stage']=='roll' and idx in d['pending']:
-            d['rolls'][idx].append(random.randint(1,6)); d['pending'].remove(idx)
+            self.record_order_roll(d,idx)
         elif action=='setup_choose' and d['stage']=='choose' and idx==d['order'][len(d['choices'])]:
             r=self.region(data.get('region')); coord=(r.q,r.r)
-            if coord not in self.starting_coords() or coord in d['choices'].values(): raise ValueError('Choose an unclaimed starting corner.')
+            if coord not in self.starting_coords() or coord in d['choices'].values(): raise ValueError('Choose an unclaimed starting position.')
             d['choices'][idx]=coord
-        else: raise ValueError('Wait for your setup roll or corner selection.')
+        else: raise ValueError('Wait for your setup roll or starting-position selection.')
         self.advance_setup()
 
     def setup_snapshot(self):
         if self.setup is None: return None
         d=self.setup
-        return dict(stage=d['stage'],rolls=[d['rolls'][i][:] for i in range(4)],pending=d['pending'][:],order=d['order'][:],choices={str(i):f'{q},{r}' for i,(q,r) in d['choices'].items()},current=d['order'][len(d['choices'])] if d['stage']=='choose' else None)
+        choices={str(i):f'{q},{r}' for i,(q,r) in d['choices'].items()}
+        current=(d['switch_offer']['target'] if d['switch_offer'] else d['switch_pending'][0]) if d['stage']=='mutation_switch' and (d['switch_offer'] or d['switch_pending']) else d['order'][len(d['choices'])] if d['stage']=='choose' else None
+        return dict(stage=d['stage'],rolls=[d['rolls'][i][:] for i in range(4)],pending=d['pending'][:],order=d['order'][:],choices=choices,current=current,doubles=d.get('doubles',[])[:],switch_pending=d.get('switch_pending',[])[:],switch_offer=d.get('switch_offer'))
 
     def check_winner(self, silent=False):
         self.update_nukiest()
@@ -1314,28 +1489,44 @@ class Game:
         except (KeyError,ValueError): raise ValueError('Invalid region.') from None
         return r
 
+    def resource_production_counts(self, idx):
+        own=self.controlled_by(idx); counts={}
+        for resource in RESOURCE_TYPES:
+            matching={r for r in own if r.resource==resource}
+            if self.players[idx].has_mutation('Parasitic'):
+                matching.update(n for r in own for n in self.neighbors(r) if n.controlling_player() not in (None,idx) and n.resource==resource)
+            counts[resource]=len(matching)
+        return counts
+
     def finish_production(self, dice, chosen):
         idx=self.current_player_index
         lines=['Resource dice: '+' + '.join(dice),'Resolved as: '+' + '.join(chosen)]
+        player_gains=[]; lucky_bonuses=[]
         for i,p in enumerate(self.players):
-            gained={r:0 for r in RESOURCE_TYPES}; own=self.controlled_by(i)
+            gained={r:0 for r in RESOURCE_TYPES}; production=self.resource_production_counts(i)
             for resource in chosen:
-                matching={r for r in own if r.resource==resource}
-                if p.mutation=='Parasitic': matching.update(n for r in own for n in self.neighbors(r) if n.controlling_player() not in (None,i) and n.resource==resource)
-                p.gain(resource,len(matching)); gained[resource]+=len(matching)
+                amount=production[resource]
+                p.gain(resource,amount); gained[resource]+=amount
             lines.append(p.species+': '+(', '.join(f'+{n} {r}' for r,n in gained.items() if n) or 'no resources'))
+            player_gains.append(gained); lucky_bonuses.append({r:0 for r in RESOURCE_TYPES})
         for i,p in enumerate(self.players):
-            if i!=idx and p.mutation=='Lucky' and 'Wild' in dice:
-                r=random.choice(RESOURCE_TYPES); n=dice.count('Wild'); p.gain(r,n); lines.append(f'{p.species}: Lucky bonus +{n} {r}.')
+            if i!=idx and p.has_mutation('Lucky') and 'Wild' in dice:
+                r=random.choice(RESOURCE_TYPES); n=dice.count('Wild'); p.gain(r,n); player_gains[i][r]+=n; lucky_bonuses[i][r]+=n; lines.append(f'{p.species}: Lucky bonus +{n} {r}.')
+        self.roll_serial+=1
+        self.roll_notice=dict(
+            id=self.roll_serial, game_id=self.roll_game_id, roller=idx, dice=list(dice), resolved=list(chosen),
+            players=[dict(index=i,species=p.species,gains={r:n for r,n in player_gains[i].items() if n},
+                          lucky_bonus={r:n for r,n in lucky_bonuses[i].items() if n})
+                     for i,p in enumerate(self.players)])
         self.last_roll_text='\n'.join(lines); self.add_log(f'{self.current_player.display_name} produced {" + ".join(chosen)}.')
         self.pending_dice=None; self.phase='Discard'; self.status='Production complete. Build, trade or end turn.'
         if dice[0]==dice[1]:
             for i,p in enumerate(self.players):
-                if p.mutation=='Insecure' and self.nuke_targets(i): self.events.append({'kind':'insecure','idx':i})
+                if p.has_mutation('Insecure') and self.nuke_targets(i): self.events.append({'kind':'insecure','idx':i})
 
     def perform_resource_roll(self,idx):
         p=self.players[idx]
-        dice=[self.ai_choose_resource_need(idx) for _ in range(2)] if p.mutation=='Lucky' else random.choices(RESOURCE_DIE_FACES,k=2)
+        dice=[self.ai_choose_resource_need(idx) for _ in range(2)] if p.has_mutation('Lucky') else random.choices(RESOURCE_DIE_FACES,k=2)
         wild=self.ai_choose_resource_need(idx) if 'Wild' in dice else None
         self.finish_production(dice,[wild if d=='Wild' else d for d in dice])
 
@@ -1381,11 +1572,11 @@ class Game:
 
     def exchange_spy(self,idx,card):
         p=self.players[idx]
-        if (p.mutation,card) not in [('Radioactive','Hacking'),('Regenerative','Field Hospital')] or card not in p.spy_cards or not self.spy_deck: return False
+        if not ((p.has_mutation('Radioactive') and card=='Hacking') or (p.has_mutation('Regenerative') and card=='Field Hospital')) or card not in p.spy_cards or not self.spy_deck: return False
         self.consume_spy(idx,card); c=self.spy_deck.pop(); p.spy_cards.append(c); p.fresh_spies.append(c); return True
 
     def ai_step(self):
-        if self.game_over or self.setup is not None or self.round_roll is not None: return
+        if self.game_over or self.setup is not None or self.round_roll is not None or self.trade_offer is not None: return
         if self.battle_context and self.battle_context['stage']=='summary':
             if self.battle_ai_pending():
                 self.battle_context=None
@@ -1450,6 +1641,89 @@ class Game:
             self.advance_turn()
         self.check_winner()
 
+    def player_trade_eligible(self, idx):
+        return type(idx) is int and 0 <= idx < len(self.players) and idx != self.current_player_index and not self.players[idx].is_ai_slot
+
+    def normalize_trade_bundle(self, bundle):
+        if not isinstance(bundle,dict) or any(resource not in RESOURCE_TYPES for resource in bundle):
+            raise ValueError('Choose valid resource amounts for the trade.')
+        normalized={}
+        for resource in RESOURCE_TYPES:
+            amount=bundle.get(resource,0)
+            if type(amount) is not int or amount<0:
+                raise ValueError('Trade quantities must be non-negative whole numbers.')
+            if amount: normalized[resource]=amount
+        return normalized
+
+    def trade_can_respond(self, idx, offer):
+        return self.player_trade_eligible(idx) and idx!=offer['proposer'] and (offer['target'] is None or idx==offer['target'])
+
+    def trade_action(self, idx, action, data):
+        def require(condition,msg):
+            if not condition: raise ValueError(msg)
+        if action=='player_trade_offer':
+            require(self.trade_offer is None,'Another player trade is already pending.')
+            require(self.setup is None and self.round_roll is None and self.pending_dice is None and not self.events and self.battle_context is None and self.blackmail is None,'Player trades are unavailable during a setup, battle or reaction.')
+            require(self.player_trade_eligible(idx),'Only a player outside the active turn may trade with another player.')
+            give=self.normalize_trade_bundle(data.get('give')); receive=self.normalize_trade_bundle(data.get('receive'))
+            require(sum(give.values())>0 and sum(receive.values())>0,'Both sides of the offer must include at least one resource.')
+            require(all(self.players[idx].resources[r]>=n for r,n in give.items()),'You do not have enough resources for that offer.')
+            target=data.get('target')
+            if target is not None:
+                require(type(target) is int and self.player_trade_eligible(target) and target!=idx,'Choose another player who is not taking the active turn.')
+                recipients=[target]
+            else:
+                recipients=[i for i in range(len(self.players)) if self.player_trade_eligible(i) and i!=idx]
+            require(any(all(self.players[i].resources[r]>=n for r,n in receive.items()) for i in recipients),'No eligible player has enough resources to accept that offer.')
+            self.trade_serial+=1
+            self.trade_offer=dict(id=self.trade_serial,proposer=idx,target=target,broadcast=target is None,counter=False,give=give,receive=receive)
+            if target is None:
+                self.status='A public player trade is pending. The active turn is paused until it is resolved.'
+                self.add_log('A public player trade is pending.')
+            return
+        offer=self.trade_offer
+        require(offer is not None,'There is no player trade to respond to.')
+        if action=='player_trade_cancel':
+            require(idx==offer['proposer'],'Only the offeror may cancel this trade.')
+            self.trade_offer=None
+            if offer['broadcast']:
+                self.status='Public player trade cancelled.'
+                self.add_log(self.status)
+            return
+        require(self.trade_can_respond(idx,offer),'You are not eligible to respond to this trade.')
+        if action=='player_trade_reject':
+            self.trade_offer=None
+            if offer['broadcast']:
+                self.status=f'{self.players[idx].species} declined the public player trade.'
+                self.add_log(self.status)
+            return
+        if action=='player_trade_counter':
+            give=self.normalize_trade_bundle(data.get('give')); receive=self.normalize_trade_bundle(data.get('receive'))
+            require(sum(give.values())>0 and sum(receive.values())>0,'Both sides of the counteroffer must include at least one resource.')
+            require(all(self.players[idx].resources[r]>=n for r,n in give.items()),'You do not have enough resources for that counteroffer.')
+            proposer=offer['proposer']
+            require(all(self.players[proposer].resources[r]>=n for r,n in receive.items()),'The original offeror does not have enough resources for that counteroffer.')
+            self.trade_serial+=1
+            self.trade_offer=dict(id=self.trade_serial,proposer=idx,target=proposer,broadcast=offer['broadcast'],counter=True,give=give,receive=receive)
+            if offer['broadcast']:
+                self.status=f'{self.players[idx].species} made a public counteroffer. The active turn remains paused.'
+                self.add_log('A public player counteroffer is pending.')
+            return
+        require(action=='player_trade_accept','Invalid player trade response.')
+        proposer=offer['proposer']; receiver=idx
+        require(all(self.players[proposer].resources[r]>=n for r,n in offer['give'].items()),'The offeror no longer has the offered resources.')
+        require(all(self.players[receiver].resources[r]>=n for r,n in offer['receive'].items()),'You do not have enough resources to accept this offer.')
+        for resource in RESOURCE_TYPES:
+            offered=offer['give'].get(resource,0); requested=offer['receive'].get(resource,0)
+            self.players[proposer].resources[resource]-=offered
+            self.players[receiver].resources[resource]-=requested
+            self.players[proposer].gain(resource,requested)
+            self.players[receiver].gain(resource,offered)
+        self.trade_offer=None
+        if offer['broadcast']:
+            self.status=f'{self.players[proposer].species} and {self.players[receiver].species} completed a public player trade.'
+            self.add_log(self.status)
+
     def action(self,idx,action,data):
         def require(condition,msg):
             if not condition: raise ValueError(msg)
@@ -1464,6 +1738,10 @@ class Game:
         if self.events:
             require(action=='react' and idx==self.events[-1]['idx'] and not self.players[idx].is_ai_slot,'A reaction is pending.')
             self.resolve_event(idx,data); self.check_winner(); return
+        if action in ('player_trade_offer','player_trade_accept','player_trade_counter','player_trade_reject','player_trade_cancel'):
+            self.trade_action(idx,action,data); self.check_winner(); return
+        if self.trade_offer is not None:
+            require(action=='trade' and idx==self.current_player_index,'A player trade is pending; the active turn is paused.')
         require(idx==self.current_player_index and not self.current_player.is_ai_slot,'It is not your turn.')
         p=self.current_player
         if self.pending_dice is not None:
@@ -1490,7 +1768,7 @@ class Game:
                 self.status+=f' Turmoil cleared from {", ".join(cleared)}; those regions can award conquest VP again.'
                 self.add_log(f'{self.current_player.display_name} cleared Turmoil from {", ".join(cleared)} during Preparation.')
         elif action=='roll_resources':
-            if p.mutation=='Lucky':
+            if p.has_mutation('Lucky'):
                 dice=data.get('choices'); require(isinstance(dice,list) and len(dice)==2 and all(x in RESOURCE_TYPES for x in dice),'Choose both Lucky resources.')
             else: dice=random.choices(RESOURCE_DIE_FACES,k=2)
             if 'Wild' in dice: self.pending_dice=dice; self.status='Choose the Wild resource results.'
@@ -1511,7 +1789,8 @@ class Game:
             require(target in self.regions,'Invalid battle target.')
             owner=target.controlling_player()
             defended=(owner is not None and target.total_herds(owner)>0) or target.human_token is not None
-            require(owner!=idx and defended,'Choose a property with defending herds or humans.')
+            undefended_building=owner is not None and owner!=idx and not defended and (target.barn_owner==owner or target.armory_owner==owner)
+            require(owner!=idx and (defended or undefended_building),'Choose a property with defending herds or humans, or an undefended enemy building.')
             planned=[]
             seen=set()
             for item in allocations:
@@ -1530,10 +1809,20 @@ class Game:
                 source.injured_herds[idx]=source.injured_herds.get(idx,0)-moving_n
                 source.cleanup()
                 target.add_herds(idx,moving_h,True); target.add_herds(idx,moving_n,False); target.cleanup()
-            origin=planned[0][0]
             target.attacked_this_turn=True
             self.turn_attacked_regions.add(target)
-            self.resolve_combat(idx,target,owner,origin,[(source,h,n) for source,_,h,n in planned])
+            if undefended_building:
+                if target.barn_owner==owner: target.barn_owner=None
+                if target.armory_owner==owner: target.armory_owner=None
+                awarded_vp=not target.turmoil
+                if awarded_vp: p.vp_tokens+=1
+                target.turmoil=True
+                reward='gained 1 conquest VP; Turmoil placed.' if awarded_vp else 'gained no conquest VP because the region was already in Turmoil.'
+                self.status=f'{p.species} occupied an undefended property and {reward}'
+                self.add_log(self.status)
+            else:
+                origin=planned[0][0]
+                self.resolve_combat(idx,target,owner,origin,[(source,h,n) for source,_,h,n in planned])
         elif action in ('heal','build_barn','build_armory','launch_nuke'):
             r=self.region(data.get('region'))
             if action=='heal':
@@ -1552,7 +1841,7 @@ class Game:
         elif action=='build_nuke':
             require(self.nuke_supply()>0 and p.pay(NUKE_COST,data.get('payment')),'Cannot afford a Nuke, invalid payment or supply exhausted.'); p.nuke_tokens_total+=1; p.nuke_tokens_unspent+=1; self.status='Nuke constructed.'
         elif action=='trade':
-            give=data.get('give'); receive=data.get('receive'); rate=2 if p.mutation=='Hyper-Intelligent' else TRADE_RATE
+            give=data.get('give'); receive=data.get('receive'); rate=2 if p.has_mutation('Hyper-Intelligent') else TRADE_RATE
             require(give in RESOURCE_TYPES and receive in RESOURCE_TYPES and give!=receive and p.resources[give]>=rate,'Invalid trade.')
             p.resources[give]-=rate; p.gain(receive); self.status=f'Traded {rate} {give} for {receive}.'
         elif action=='play_spy':
@@ -1572,8 +1861,9 @@ class Game:
         players=[]
         for i,p in enumerate(self.players):
             vp_breakdown=dict(barns=self.barn_count(i),armories=self.armory_count(i),conquest_tokens=p.vp_tokens,nukiest_award=int(self.nukiest_owner==i))
-            players.append(dict(species=p.species,color=p.color,name=p.player_name if not p.is_ai_slot else 'AI',ai=p.is_ai_slot,mutation=p.mutation,vp=self.visible_vp(i),vp_breakdown=vp_breakdown,herds=self.total_herds(i),buildings=self.building_count(i),resource_count=p.total_resources(),spy_count=len(p.spy_cards),spy_score=self.spy_score(i),ready_spies=[c for c in dict.fromkeys(p.spy_cards) if self.spy_ready(i,c)] if i==viewer else None,nukes=p.nuke_tokens_unspent,nukes_used=p.nuke_tokens_total-p.nuke_tokens_unspent,nuke_total=p.nuke_tokens_total,resources=p.resources.copy() if i==viewer else None,spies=p.spy_cards[:] if i==viewer else None))
-        regions=[dict(id=f'{r.q},{r.r}',q=r.q,r=r.r,terrain=r.region_type,resource=r.resource,owner=r.controlling_player(),home=r.starting_player,contested=r.battle_active,allied_humans=bool(r.human_token and r.controlling_player() is not None and self.players[r.controlling_player()].mutation=='Adorable'),humans=(r.human_token if r.human_revealed or (viewer is not None and r.controlling_player()==viewer and self.players[viewer].mutation=='Adorable') else '?') if r.human_token is not None else None,healthy=r.healthy_herds.copy(),injured=r.injured_herds.copy(),barn=r.barn_owner,armory=r.armory_owner,turmoil=r.turmoil,attacked=r.attacked_this_turn,ready=sum(self.ready_herds(r,viewer)) if viewer==self.current_player_index else 0,ready_injured=self.ready_herds(r,viewer)[1] if viewer==self.current_player_index else 0,nuked=r in self.nuked_regions) for r in self.regions]
+            mutation=p.mutation[:] if isinstance(p.mutation,list) else p.mutation
+            players.append(dict(species=p.species,color=p.color,name=p.player_name if not p.is_ai_slot else 'AI',ai=p.is_ai_slot,mutation=mutation,vp=self.visible_vp(i),vp_breakdown=vp_breakdown,herds=self.total_herds(i),buildings=self.building_count(i),resource_count=p.total_resources(),spy_count=len(p.spy_cards),spy_score=self.spy_score(i),ready_spies=[c for c in dict.fromkeys(p.spy_cards) if self.spy_ready(i,c)] if i==viewer else None,nukes=p.nuke_tokens_unspent,nukes_used=p.nuke_tokens_total-p.nuke_tokens_unspent,nuke_total=p.nuke_tokens_total,resources=p.resources.copy() if i==viewer else None,spies=p.spy_cards[:] if i==viewer else None))
+        regions=[dict(id=f'{r.q},{r.r}',q=r.q,r=r.r,terrain=r.region_type,resource=r.resource,owner=r.controlling_player(),home=r.starting_player,contested=r.battle_active,allied_humans=bool(r.human_token and r.controlling_player() is not None and self.players[r.controlling_player()].has_mutation('Adorable')),humans=(r.human_token if r.human_revealed or (viewer is not None and r.controlling_player()==viewer and self.players[viewer].has_mutation('Adorable')) else '?') if r.human_token is not None else None,healthy=r.healthy_herds.copy(),injured=r.injured_herds.copy(),barn=r.barn_owner,armory=r.armory_owner,turmoil=r.turmoil,attacked=r.attacked_this_turn,ready=sum(self.ready_herds(r,viewer)) if viewer==self.current_player_index else 0,ready_injured=self.ready_herds(r,viewer)[1] if viewer==self.current_player_index else 0,nuked=r in self.nuked_regions) for r in self.regions]
         event=None
         if self.events:
             e=self.events[-1]; event={'kind':e['kind'],'idx':e['idx']}
@@ -1601,4 +1891,21 @@ class Game:
             if battle is not None: battle['exchanges']=[dict(exchange) for exchange in exchanges]
         else:
             battle=self.battle_reports.get(viewer) if viewer is not None else self.last_battle
-        return dict(setup=self.setup_snapshot(),turn_order_mode=self.turn_order_mode,turn_order=self.turn_order[:],turn_order_rolls=self.turn_order_rolls,round_roll=self.round_roll_snapshot(),battle=battle,battle_flow=battle_flow,battle_wait_mode=self.battle_wait_mode,nuke_supply=self.nuke_supply(),event=event,blackmail=blackmail,flying=self.flying_open,players=players,regions=regions,turn=self.turn_number,current=self.current_player_index,phase=self.phase,over=self.game_over,winner=self.winner,nukiest=self.nukiest_owner,roll=self.last_roll_text,log=self.turn_log[-35:],status=self.status,deck_count=len(self.spy_deck),pending=self.pending_dice)
+        roll_notice=None
+        if self.roll_notice is not None:
+            roll_notice=dict(self.roll_notice,dice=self.roll_notice['dice'][:],resolved=self.roll_notice['resolved'][:],
+                             players=[dict(p,gains=p['gains'].copy(),lucky_bonus=p['lucky_bonus'].copy()) for p in self.roll_notice['players']])
+        wild_benefits=self.resource_production_counts(viewer) if viewer==self.current_player_index and self.pending_dice is not None else None
+        trade_offer=None
+        if self.trade_offer is not None:
+            offer=self.trade_offer; visible=offer['broadcast'] or viewer in (offer['proposer'],offer['target'])
+            if visible:
+                responder=self.trade_can_respond(viewer,offer)
+                trade_offer=dict(id=offer['id'],proposer=offer['proposer'],proposer_name=self.players[offer['proposer']].species,
+                    target=offer['target'],target_name=self.players[offer['target']].species if offer['target'] is not None else None,
+                    broadcast=offer['broadcast'],counter=offer['counter'],give=offer['give'].copy(),receive=offer['receive'].copy(),
+                    can_respond=responder,can_cancel=viewer==offer['proposer'],
+                    can_accept=responder and all(self.players[offer['proposer']].resources[r]>=n for r,n in offer['give'].items())
+                        and all(self.players[viewer].resources[r]>=n for r,n in offer['receive'].items()))
+        trade_pending=self.trade_offer is not None and (self.trade_offer['broadcast'] or viewer==self.current_player_index or viewer in (self.trade_offer['proposer'],self.trade_offer['target']))
+        return dict(setup=self.setup_snapshot(),map_shape_index=self.map_shape_index,starting_coords=[f'{q},{r}' for q,r in self.starting_coords()],turn_order_mode=self.turn_order_mode,turn_order=self.turn_order[:],turn_order_rolls=self.turn_order_rolls,round_roll=self.round_roll_snapshot(),battle=battle,battle_flow=battle_flow,battle_wait_mode=self.battle_wait_mode,mutation_count=self.mutation_count,allow_duplicate_mutations=self.allow_duplicate_mutations,double_mutation_switch=self.double_mutation_switch,nuke_supply=self.nuke_supply(),event=event,blackmail=blackmail,trade_pending=trade_pending,trade_offer=trade_offer,flying=self.flying_open,players=players,regions=regions,turn=self.turn_number,current=self.current_player_index,phase=self.phase,over=self.game_over,winner=self.winner,nukiest=self.nukiest_owner,roll=self.last_roll_text,roll_notice=roll_notice,roll_game_id=self.roll_game_id,wild_benefits=wild_benefits,log=self.turn_log[-35:],status=self.status,deck_count=len(self.spy_deck),pending=self.pending_dice)
