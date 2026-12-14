@@ -33,7 +33,7 @@ The project began as a Python desktop prototype and evolved into a browser-based
 | Multiplayer | Four playable factions, 1–4 human players, AI-controlled vacant factions, spectators, host controls, shared match state |
 | Pre-game setup | Synchronized randomized map preview, repeated map generation, dice-based starting corner selection, three configurable turn-order modes |
 | Strategy | 25-region hex board, five resource types, construction, recruitment, movement, healing, trade with the supply, victory points |
-| Combat | Repeated dice exchanges, battle results popup, attacker continue/retreat choices, casualties, armory bonuses, nuclear attacks and reactions |
+| Combat | Repeated dice exchanges, visual damage allocation, both sides' continue/retreat choices, casualties, armory bonuses, nuclear attacks and reactions |
 | Cards | 11 base mutation types, 11 distinct spy card types, private hands, card-specific targeting and reaction windows |
 | Interface | Animal portraits and terrain artwork, board zoom and panning, region inspection, resource displays, turn tracker, field manual, mobile-friendly quantity dropdowns |
 | Networking | LAN play, password-protected HTTPS remote play, permanent Cloudflare Pages address, backend health checks, automatic tunnel replacement, session recovery |
@@ -227,7 +227,7 @@ Pending combat, nuclear and spy reactions must be resolved before normal play pr
 
 Select a movement action, choose a source region, choose a highlighted adjacent target, and select the number of eligible herds from the dropdown. A group of four unused herds can split into a group of three and a group of one going to different destinations during the same turn. Already-used herds cannot move again. The server checks the remaining unused herd count and other attack restrictions.
 
-When combat begins, the participating players receive a battle report with rolls, damage, casualties, healthy/injured survivors and relevant bonuses. If both sides survive, the attacking player can choose **Continue battle** for another exchange or **Retreat** when available. Retreat returns surviving attackers to a legal retreat destination, and does not restore their unused actions. The attacker can conquer the region if the defense is defeated. AI opponents make their own continuation decisions.
+Battle Round Results shows each herd and human on the target property, the adjacent properties, dice, and damage. White hearts mark healthy herds. Each human player selects and applies incoming damage; zero damage resolves automatically. If both sides survive, each chooses **Continue battle** or **Retreat** when an adjacent owned property is available. Retreating players distribute their surviving herds among adjacent owned properties, without restoring unused actions. If both retreat, the attacker retreats and the defender remains. Humans cannot retreat; allied Adorable humans left behind continue fighting. Otherwise a defender retreat allows normal conquest. AI opponents make their own decisions.
 
 A region remains controlled while the faction has a herd or building there. A starting barn or armory therefore retains ownership even after all herds leave. Allied Adorable humans are visually distinguished from neutral hidden human defenders. Starting corners show their ownership indicators rather than being treated as permanently protected territory.
 
@@ -549,7 +549,7 @@ The desktop save/load feature has not been ported to the web edition. V8.6 repla
 - One match per running Python host, with in-memory state only; restarting the process destroys the match.
 - Public hosting depends on the host's computer, connectivity, Cloudflare and account quotas. Automatic tunnel recovery cannot restore a crashed Python process or a powered-off computer.
 - Quick Tunnels are not guaranteed production hosting; no independently verified uptime guarantee or production security audit exists for this project.
-- Ordinary combat damage allocation and some mutation/reaction behavior are automated digital adaptations. Initial mutations are random, non-VP card multiplicities are project-specific, and Deluxe expansion cards are not implemented.
+- AI combat damage allocation and some mutation/reaction behavior are automated digital adaptations. Initial mutations are random, non-VP card multiplicities are project-specific, and Deluxe expansion cards are not implemented.
 - Player-to-player trading, persistent accounts, public matchmaking and persistent match storage are not implemented. Supply trading is supported.
 - Full cross-platform/mobile visual testing and live external Cloudflare deployment testing remain incomplete.
 - Older Pages deployments must be republished to use the current advanced settings.
