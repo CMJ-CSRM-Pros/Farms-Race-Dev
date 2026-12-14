@@ -1,12 +1,12 @@
 """Farms Race Web — LAN and password-protected remote host."""
-import os, argparse, json, secrets, socket, threading, time, webbrowser, ipaddress, sys, ssl, hmac
+import os, argparse, json, secrets, socket, threading, time, webbrowser, ipaddress, sys, ssl, hmac, random
 from remote_host import Gate, ask_password, https_url, start_tunnel, stop_tunnel, find_cloudflared
 from networking import discover
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlsplit
 from http.cookies import SimpleCookie
-from engine import TURN_ORDER_MODES, BATTLE_WAIT_MODES, Game, SPECIES, RESOURCE_TYPES, SPY_CARD_LIBRARY, MUTATION_CARD_LIBRARY, BARN_COST, ARMORY_COST, SPY_COST, NUKE_COST, SYMMETRIC_LAYOUT_COUNT
+from engine import TURN_ORDER_MODES, BATTLE_WAIT_MODES, Game, SPECIES, RESOURCE_TYPES, REGION_TYPES, MAP_SHAPE_COUNT, SPY_CARD_LIBRARY, MUTATION_CARD_LIBRARY, BARN_COST, ARMORY_COST, SPY_COST, NUKE_COST
 
 WEB=Path(__file__).resolve().parent/'web'
 VERSION="9.0"
@@ -23,10 +23,31 @@ def publish_invite(url):
 class Room:
     def __init__(self):
         self.lock=threading.RLock(); self.sessions={}; self.host=None; self.game=None; self.rev=0; self.host_code=secrets.token_urlsafe(18); self.instance=secrets.token_hex(8); self.urls=[]; self.adapters=[]; self.bind="0.0.0.0"; self.port=8080; self.started=time.time(); self.gate=None; self.mode="lan"; self.public_url=None; self.secure=False
-        self.turn_order_mode="default"; self.battle_wait_mode="active"; self.map_layout_index=secrets.randbelow(SYMMETRIC_LAYOUT_COUNT); self.terrain=Game.symmetric_terrain(self.map_layout_index); self.map_revision=1; self.tunnel_status="idle"; self.pages_enabled=True
+        self.turn_order_mode="default"; self.battle_wait_mode="active"; self.mutation_enabled=False; self.mutation_count=2; self.allow_duplicate_mutations=False; self.double_mutation_switch=False; self.map_shape_index=0; _,self.map_coordinates,_=Game.map_shape_data(self.map_shape_index); self.terrain=Game.random_terrain(); self.map_revision=1; self.tunnel_status="idle"; self.pages_enabled=True
     def redesign_map(self):
-        self.map_layout_index=(self.map_layout_index+1)%SYMMETRIC_LAYOUT_COUNT
-        self.terrain=Game.symmetric_terrain(self.map_layout_index)
+        old_terrain=dict(zip(self.map_coordinates,self.terrain))
+        self.map_shape_index=(self.map_shape_index+1)%MAP_SHAPE_COUNT
+        _,self.map_coordinates,_=Game.map_shape_data(self.map_shape_index)
+        if self.map_shape_index==MAP_SHAPE_COUNT-1:
+            self.terrain=Game.island_terrain()
+            self.map_revision+=1; self.changed()
+            return
+        by_coordinate={}
+        remaining=dict.fromkeys(REGION_TYPES,5)
+        for coordinate in self.map_coordinates:
+            if coordinate in old_terrain:
+                kind=old_terrain[coordinate]
+                by_coordinate[coordinate]=kind
+                remaining[kind]-=1
+        new_terrain=[kind for kind,count in remaining.items() for _ in range(count)]
+        random.shuffle(new_terrain)
+        for coordinate in self.map_coordinates:
+            if coordinate not in by_coordinate:
+                by_coordinate[coordinate]=new_terrain.pop()
+        self.terrain=[by_coordinate[coordinate] for coordinate in self.map_coordinates]
+        self.map_revision+=1; self.changed()
+    def randomize_map(self):
+        self.terrain=Game.island_terrain(randomize=True) if self.map_shape_index==MAP_SHAPE_COUNT-1 else Game.random_terrain()
         self.map_revision+=1; self.changed()
     def changed(self): self.rev+=1
     def get(self,token): return self.sessions.get(token)
@@ -51,17 +72,23 @@ class Room:
             if not self.game:
                 state['turn_order_mode']=self.turn_order_mode
                 state['battle_wait_mode']=self.battle_wait_mode
+                state['mutation_enabled']=self.mutation_enabled
+                state['mutation_count']=self.mutation_count
+                state['allow_duplicate_mutations']=self.allow_duplicate_mutations
+                state['double_mutation_switch']=self.double_mutation_switch
                 state['map_revision']=self.map_revision
-                state['map_layout_index']=self.map_layout_index
-                state['map_layout_count']=SYMMETRIC_LAYOUT_COUNT
-                state['map_preview']=[dict(q=q,r=r,terrain=kind[0],resource=kind[1],start=([(-2,-2),(2,-2),(-2,2),(2,2)].index((q,r)) if (q,r) in [(-2,-2),(2,-2),(-2,2),(2,2)] else None)) for (q,r),kind in zip(((q,r) for r in range(-2,3) for q in range(-2,3)),self.terrain)]
+                shape_name,_,starting_coords=Game.map_shape_data(self.map_shape_index)
+                state['map_shape_index']=self.map_shape_index
+                state['map_shape_name']=shape_name
+                state['map_shape_count']=MAP_SHAPE_COUNT
+                state['map_preview']=[dict(q=q,r=r,terrain=kind[0],resource=kind[1],start=starting_coords.index((q,r)) if (q,r) in starting_coords else None) for (q,r),kind in zip(self.map_coordinates,self.terrain)]
         return state
     def tick(self):
         while True:
             time.sleep(.85)
             with self.lock:
-                normal_ai=self.game and (self.game.players[self.game.events[-1]['idx']].is_ai_slot if self.game.events else self.game.current_player.is_ai_slot)
-                battle_auto=self.game and (self.game.battle_ai_pending() or self.game.battle_timeout_due())
+                normal_ai=self.game and self.game.trade_offer is None and (self.game.players[self.game.events[-1]['idx']].is_ai_slot if self.game.events else self.game.current_player.is_ai_slot)
+                battle_auto=self.game and self.game.trade_offer is None and (self.game.battle_ai_pending() or self.game.battle_timeout_due())
                 if self.game and self.game.setup is None and self.game.round_roll is None and not self.game.game_over and (self.mode!="tunnel" or self.tunnel_status=="online") and (normal_ai or battle_auto):
                     try: self.game.ai_step(); self.changed()
                     except Exception as e: print('AI error:',repr(e)); self.game.status='AI error; host can restart the match.'; self.changed(); return
@@ -189,9 +216,10 @@ class Handler(SimpleHTTPRequestHandler):
                 session.update(last_seen=time.time(),address=self.client_address[0])
                 if path=='/api/claim': ROOM.claim(token,data.get('species'))
                 elif path in ('/api/redesign_map','/api/randomize_map'):
-                    if token!=ROOM.host: raise ValueError('Only the host can redesign the map.')
+                    if token!=ROOM.host: raise ValueError('Only the host can change the map.')
                     if ROOM.game: raise ValueError('Map is locked during a match.')
-                    ROOM.redesign_map()
+                    if path=='/api/randomize_map': ROOM.randomize_map()
+                    else: ROOM.redesign_map()
                 elif path=='/api/turn_order':
                     if token!=ROOM.host: raise ValueError('Only the host can set turn order.')
                     if ROOM.game: raise ValueError('Turn order is locked after setup starts.')
@@ -204,12 +232,23 @@ class Handler(SimpleHTTPRequestHandler):
                     mode=data.get('mode')
                     if mode not in BATTLE_WAIT_MODES: raise ValueError('Invalid battle response mode.')
                     ROOM.battle_wait_mode=mode; ROOM.changed()
+                elif path=='/api/mutation_settings':
+                    if token!=ROOM.host: raise ValueError('Only the host can set mutation rules.')
+                    if ROOM.game: raise ValueError('Mutation rules are locked after setup starts.')
+                    enabled=data.get('enabled'); count=data.get('count'); duplicates=data.get('allow_duplicates'); doubles=data.get('double_switch')
+                    if type(enabled) is not bool or type(count) is not int or not 2<=count<=4 or type(duplicates) is not bool or type(doubles) is not bool:
+                        raise ValueError('Invalid mutation settings.')
+                    if enabled and not duplicates and count*4>len(MUTATION_CARD_LIBRARY):
+                        raise ValueError('That many mutations requires duplicate assignments between factions.')
+                    ROOM.mutation_enabled=enabled; ROOM.mutation_count=count
+                    ROOM.allow_duplicate_mutations=duplicates; ROOM.double_mutation_switch=doubles
+                    ROOM.changed()
                 elif path=='/api/start':
                     if token!=ROOM.host: raise ValueError('Only the host can start.')
                     if ROOM.game: raise ValueError('Match already started.')
                     slots={p['species']:p['name'] for p in ROOM.sessions.values() if p['species']}
                     if not slots: raise ValueError('Claim at least one faction.')
-                    ROOM.game=Game(slots, terrain=ROOM.terrain, draft=True, turn_order_mode=ROOM.turn_order_mode, battle_wait_mode=ROOM.battle_wait_mode); ROOM.changed()
+                    ROOM.game=Game(slots, terrain=ROOM.terrain, draft=True, turn_order_mode=ROOM.turn_order_mode, battle_wait_mode=ROOM.battle_wait_mode, map_shape_index=ROOM.map_shape_index, mutation_count=ROOM.mutation_count if ROOM.mutation_enabled else 1, allow_duplicate_mutations=ROOM.allow_duplicate_mutations if ROOM.mutation_enabled else False, double_mutation_switch=ROOM.double_mutation_switch); ROOM.changed()
                 elif path=='/api/reset':
                     if token!=ROOM.host: raise ValueError('Only the host can reset.')
                     ROOM.game=None; ROOM.changed()
