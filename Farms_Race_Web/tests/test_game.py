@@ -108,12 +108,13 @@ class GameTests(unittest.TestCase):
         self.assertEqual((self.b.healthy_herds.get(0,0),self.b.injured_herds.get(0,0)),(0,2))
         self.assertEqual(g.snapshot(0)['battle']['defense_damage'],1)
         self.assertEqual(g.snapshot(0)['battle']['attacker_damage']['wounded'],1)
-    def test_attacker_unambiguous_damage_is_applied_without_prompt(self):
+    def test_attacker_confirms_unambiguous_damage(self):
         g=self.g;self.prepare();self.b.add_herds(0,1)
         g.begin_battle(0,self.b,1,self.a)
         with patch.object(g,'roll_combat_dice',side_effect=[(['Blank'],0),(['Hit','Blank'],1)]):
             g.combat_exchange(0,self.b,1,self.a)
-        self.assertIsNone(g.snapshot(0)['event'])
+        self.assertEqual(g.snapshot(0)['event']['kind'],'battle_damage')
+        g.action(0,'react',{'allocation':'0'})
         self.assertEqual((self.b.healthy_herds.get(0,0),self.b.injured_herds.get(0,0)),(0,1))
         self.assertEqual(g.snapshot(0)['battle']['attacker_damage']['wounded'],1)
     def test_ai_difficulty_changes_attack_choices(self):
@@ -130,12 +131,13 @@ class GameTests(unittest.TestCase):
             self.assertEqual(g.ai_choose_move_or_attack(0)[2],5)
         with self.assertRaisesRegex(ValueError,'AI difficulty'):
             Game({'Cows':'Host'},ai_difficulty='invalid')
-    def test_lethal_damage_does_not_pause_for_allocation(self):
+    def test_lethal_damage_requires_confirmation(self):
         g=self.g;self.prepare();self.b.healthy_herds={};self.b.injured_herds={1:1};self.b.add_herds(0,1)
         g.begin_battle(0,self.b,1,self.a)
         with patch.object(g,'roll_combat_dice',side_effect=[(['Hit'],1),(['Blank'],0)]):
             g.combat_exchange(0,self.b,1,self.a)
-        self.assertIsNone(g.snapshot(1)['event'])
+        self.assertEqual(g.snapshot(1)['event']['kind'],'battle_damage')
+        g.action(1,'react',{'allocation':'0'})
         self.assertEqual(g.snapshot(1)['battle']['outcome'],'victory')
         self.assertEqual(g.snapshot(1)['battle']['defender_damage']['killed_injured'],1)
     def test_turn_order(self):
@@ -182,6 +184,7 @@ class GameTests(unittest.TestCase):
     def test_zombie_defender_retreat(self):
         g=self.g;self.prepare();g.players[1].mutation='Zombie';self.b.healthy_herds={};self.b.injured_herds={1:1};self.c.add_herds(1,1)
         with patch.object(g,'roll_combat_dice',side_effect=[(['Hit'],1),(['Blank'],0)]):g.action(0,'move',{'source':'0,0','target':'1,0','count':1})
+        g.action(1,'react',{'allocation':'0'})
         self.assertEqual(self.c.injured_herds[1],1);self.assertEqual(self.b.controlling_player(),0);self.assertEqual(g.total_herds(1),2)
     def test_adorable_coexistence_and_defense(self):
         g=self.g;self.prepare('Adorable');self.c.human_token=3
@@ -434,31 +437,32 @@ class GameTests(unittest.TestCase):
         g=self.g;self.a.add_herds(0,1,False);self.prepare('Regenerative');self.assertEqual(self.a.injured_herds[0],1)
         self.c.human_token=1;g.action(0,'move',{'source':'0,0','target':'0,1','count':4});self.assertEqual(g.events[-1]['kind'],'regen')
         with patch.object(g,'roll_combat_dice',side_effect=[(['Hit'],1),(['Hit'],1)]):g.action(0,'react',{'choice':'before'})
+        g.action(0,'react',{'allocation':'0'})
         self.assertEqual(self.c.injured_herds[0],1);self.assertEqual(self.c.total_herds(0),4)
         if g.battle_context and g.battle_context['stage']=='round':g.action(0,'battle_ready',{'choice':'retreat'})
         if g.battle_context and g.battle_context['stage']=='summary':g.action(0,'battle_close',{})
         self.give(0,'Field Hospital');g.spy_deck=['Thievery'];g.action(0,'exchange_spy',{'card':'Field Hospital'});self.assertEqual(g.players[0].spy_cards,['Thievery'])
     def test_staged_battle_uses_multiple_adjacent_sources_and_private_ready_state(self):
-        g=self.g;self.prepare();self.c.add_herds(0,2);g.ready[self.c]=[2,0]
+        g=self.g;self.prepare();self.c.add_herds(0,3);g.ready[self.c]=[3,0]
         with patch.object(g,'roll_combat_dice',side_effect=[(['Blank']*3,0),(['Blank']*2,0),(['Blank']*3,0),(['Blank']*2,0)]):
             g.action(0,'start_battle',{'target':'1,0','forces':[{'source':'0,0','count':1},{'source':'0,1','count':2}]})
             self.assertEqual(g.battle_context['stage'],'round')
             self.assertEqual(g.battle_context['origins'],[(self.a,1,0),(self.c,2,0)])
             self.assertEqual(self.a.total_herds(0),2)
-            self.assertEqual(self.c.total_herds(0),0)
+            self.assertEqual(self.c.total_herds(0),1)
             self.assertEqual(g.snapshot(0)['battle_flow']['my_role'],'attacker')
             g.action(0,'battle_ready',{'choice':'continue'})
             self.assertTrue(g.snapshot(1)['battle_flow']['ready']['0'])
             self.assertFalse(g.snapshot(1)['battle_flow']['ready']['1'])
             g.action(1,'battle_ready',{'choice':'ready'})
             self.assertEqual(g.battle_context['round'],2)
-            g.action(0,'battle_ready',{'choice':'retreat'})
+            g.action(0,'battle_ready',{'choice':'retreat','allocations':[{'region':'0,0','healthy':1,'injured':0},{'region':'0,1','healthy':2,'injured':0}]})
             g.action(1,'battle_ready',{'choice':'ready'})
         self.assertEqual(g.battle_context['stage'],'summary')
         self.assertEqual(self.a.total_herds(0),3)
-        self.assertEqual(self.c.total_herds(0),2)
+        self.assertEqual(self.c.total_herds(0),3)
         self.assertEqual(sum(g.ready_herds(self.a,0)),2)
-        self.assertEqual(sum(g.ready_herds(self.c,0)),0)
+        self.assertEqual(sum(g.ready_herds(self.c,0)),1)
         self.assertFalse(any(e['kind']=='retaliate' for e in g.events))
         g.action(1,'battle_close',{})
         self.assertIsNone(g.battle_context)
@@ -469,6 +473,71 @@ class GameTests(unittest.TestCase):
         self.assertEqual(self.a.total_herds(0),3)
         self.assertEqual(self.c.total_herds(0),1)
         self.assertIsNone(g.battle_context)
+    def test_both_combatants_apply_damage_before_deciding(self):
+        g=self.g;self.prepare();self.b.add_herds(0,2);g.begin_battle(0,self.b,1,self.a)
+        with patch.object(g,'roll_combat_dice',side_effect=[(['Hit','Blank'],1),(['Hit','Blank'],1)]):
+            g.combat_exchange(0,self.b,1,self.a)
+        self.assertEqual(g.snapshot(0)['battle_flow']['stage'],'damage')
+        self.assertEqual(g.snapshot(0)['event']['idx'],0)
+        with self.assertRaises(ValueError):g.action(1,'react',{'allocation':'0'})
+        g.action(0,'react',{'allocation':'0'})
+        self.assertEqual(g.snapshot(1)['event']['idx'],1)
+        self.assertEqual(g.snapshot(1)['battle_flow']['stage'],'damage')
+        g.action(1,'react',{'allocation':'0'})
+        self.assertEqual(g.battle_context['stage'],'round')
+        self.assertEqual(self.b.injured_herds[0],1)
+        self.assertEqual(self.b.injured_herds[1],1)
+    def test_damage_options_keep_distinct_unit_choices_with_same_survivors(self):
+        g=self.g;self.b.healthy_herds={1:1};self.b.injured_herds={1:1}
+        options=g.damage_allocations(1,self.b,2)
+        self.assertTrue(any(x['killed_healthy']==1 and x['killed_injured']==0 for x in options))
+        self.assertTrue(any(x['wounded']==1 and x['killed_injured']==1 for x in options))
+    def test_defender_can_split_retreat_and_attacker_conquers(self):
+        g=self.g;self.prepare();self.c.add_herds(1,1);other=g.region('2,0');other.add_herds(1,1);self.b.add_herds(0,1)
+        g.begin_battle(0,self.b,1,self.a)
+        with patch.object(g,'roll_combat_dice',side_effect=[(['Blank'],0),(['Blank','Blank'],0)]):g.combat_exchange(0,self.b,1,self.a)
+        g.action(0,'battle_ready',{'choice':'continue'})
+        with self.assertRaises(ValueError):
+            g.action(1,'battle_ready',{'choice':'retreat','allocations':[{'region':'0,1','healthy':1,'injured':0}]})
+        self.assertEqual(self.b.total_herds(1),2)
+        g.action(1,'battle_ready',{'choice':'retreat','allocations':[{'region':'0,1','healthy':1,'injured':0},{'region':'2,0','healthy':1,'injured':0}]})
+        self.assertEqual((self.c.total_herds(1),other.total_herds(1)),(2,2))
+        self.assertEqual(self.b.controlling_player(),0)
+        self.assertIsNone(self.b.barn_owner)
+        self.assertEqual(g.players[0].vp_tokens,1)
+    def test_attacker_retreat_takes_precedence_over_defender_retreat(self):
+        g=self.g;self.prepare();self.c.add_herds(1,1);self.b.add_herds(0,1)
+        g.begin_battle(0,self.b,1,self.a)
+        with patch.object(g,'roll_combat_dice',side_effect=[(['Blank'],0),(['Blank','Blank'],0)]):g.combat_exchange(0,self.b,1,self.a)
+        g.action(1,'battle_ready',{'choice':'retreat','allocations':[{'region':'0,1','healthy':2,'injured':0}]})
+        g.action(0,'battle_ready',{'choice':'retreat','allocations':[{'region':'0,0','healthy':1,'injured':0}]})
+        self.assertEqual(self.b.total_herds(1),2)
+        self.assertEqual(self.c.total_herds(1),1)
+        self.assertEqual(g.snapshot(0)['battle']['outcome'],'retreated')
+    def test_adorable_defender_allocates_hits_and_humans_stay_after_retreat(self):
+        g=self.g;self.prepare();g.players[1].mutation='Adorable';self.c.add_herds(1,1);self.b.human_token=3;self.b.add_herds(0,1)
+        g.begin_battle(0,self.b,1,self.a)
+        with patch.object(g,'roll_combat_dice',side_effect=[(['Farmer','Hit'],1),(['Blank']*5,0),(['Hit'],1),(['Blank']*2,0),(['Hit'],1),(['Blank'],0)]):
+            g.combat_exchange(0,self.b,1,self.a)
+            self.assertEqual(self.b.human_token,2)
+            event=g.snapshot(1)['event']
+            self.assertTrue(any(x['killed_humans']==1 for x in event['options']))
+            wound=next(i for i,x in enumerate(event['options']) if x['wounded']==1)
+            g.action(1,'react',{'allocation':str(wound)})
+            g.action(0,'battle_ready',{'choice':'continue'})
+            g.action(1,'battle_ready',{'choice':'retreat','allocations':[{'region':'0,1','healthy':1,'injured':1}]})
+            self.assertEqual(g.battle_context['defender'],None)
+            self.assertEqual(self.b.human_token,1)
+            self.assertEqual(g.players[0].vp_tokens,0)
+            g.action(0,'battle_ready',{'choice':'continue'})
+        self.assertIsNone(self.b.human_token)
+        self.assertEqual(g.players[0].vp_tokens,1)
+        self.assertEqual(self.b.controlling_player(),0)
+        g.action(0,'battle_close',{})
+        report=g.snapshot(1)['battle']
+        self.assertEqual(report['original_defender'],1)
+        self.assertEqual([x['round'] for x in report['exchanges']],[1,2])
+        self.assertTrue(all('exchanges' not in x for x in report['exchanges']))
     def test_empty_retaliation_can_be_finished_without_a_target(self):
         g=self.g;self.prepare();g.events=[{'kind':'retaliate','idx':0,'region':self.b}]
         with patch.object(g,'event_options',return_value=[]):

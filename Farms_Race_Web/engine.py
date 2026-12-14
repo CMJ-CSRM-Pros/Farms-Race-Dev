@@ -525,12 +525,13 @@ class Game:
 
     def begin_battle(self, a, region, d, origin, source_allocations=None):
         origins=source_allocations or ([(origin,0,0)] if origin is not None else [])
-        self.battle_context=dict(attacker=a, region=region, defender=d, origin=origin, origins=origins, round=0, regen_used=set(), exchanges=[], stage='resolving', ready={}, deadline=None)
+        self.battle_context=dict(attacker=a, region=region, defender=d, original_defender=d, origin=origin, origins=origins, round=0, regen_used=set(), exchanges=[], stage='resolving', ready={}, retreats={}, deadline=None)
         region.battle_active=True; region.battle_defender=d
         self.battle_context['properties_before']=self.battle_property_snapshots(self.battle_context)
 
     def battle_property_snapshots(self, context):
-        target=context['region']; regions=[target]+[source for source,_,_ in context['origins']]; seen=set(); snapshots=[]
+        target=context['region']; participants=(context['attacker'],context.get('original_defender'))
+        regions=[target]+[source for source,_,_ in context['origins']]+[r for r in self.neighbors(target) if r.controlling_player() in participants and r.controlling_player() is not None]; seen=set(); snapshots=[]
         for region in regions:
             coordinate=(region.q,region.r)
             if coordinate in seen: continue
@@ -558,9 +559,11 @@ class Game:
         if self.battle_context is not None:
             result['properties_before']=self.battle_context['properties_before']
             result['properties_after']=self.battle_property_snapshots(self.battle_context)
+            result['original_defender']=self.battle_context.get('original_defender')
+            result['exchanges']=[{key:value for key,value in exchange.items() if key!='exchanges'} for exchange in self.battle_context['exchanges']]
         self.battle_serial+=1
         self.last_battle=dict(id=self.battle_serial, **result)
-        for idx in (result['attacker'],result['defender']):
+        for idx in (result['attacker'],result['defender'],self.battle_context.get('original_defender') if self.battle_context else None):
             if idx is not None: self.battle_reports[idx]=self.last_battle
 
     def finish_battle(self, region):
@@ -571,17 +574,17 @@ class Game:
             self.battle_context['deadline']=None
             self.status='Battle concluded. Review the report.'
 
-    def damage_allocations(self, idx, region, damage):
+    def damage_allocations(self, idx, region, damage, humans=0):
         healthy=region.healthy_herds.get(idx,0); injured=region.injured_herds.get(idx,0)
-        amount=min(damage,healthy*2+injured)
-        choices=[]; seen=set()
+        amount=min(damage,healthy*2+injured+humans)
+        choices=[]
         for killed_healthy in range(healthy+1):
             for wounded in range(healthy-killed_healthy+1):
                 for killed_injured in range(injured+1):
-                    result=(healthy-killed_healthy-wounded,injured-killed_injured+wounded)
-                    if 2*killed_healthy+wounded+killed_injured==amount and result not in seen:
-                        seen.add(result)
-                        choices.append(dict(killed_healthy=killed_healthy,wounded=wounded,killed_injured=killed_injured,healthy_after=result[0],injured_after=result[1]))
+                    for killed_humans in range(humans+1):
+                        result=(healthy-killed_healthy-wounded,injured-killed_injured+wounded,humans-killed_humans)
+                        if 2*killed_healthy+wounded+killed_injured+killed_humans==amount:
+                            choices.append(dict(killed_healthy=killed_healthy,wounded=wounded,killed_injured=killed_injured,killed_humans=killed_humans,healthy_after=result[0],injured_after=result[1]))
         return choices
 
     def apply_combat_damage(self, idx, region, damage, retreat, allocation=None):
@@ -628,8 +631,9 @@ class Game:
         ad+=ab; dd+=db; attack_damage=ad
         lines += [f'Attacker {ar}: {ad} damage; defense {dr}: {dd} damage.']
         if humans:
-            human_hits=min(humans,ad+sum(x=='Farmer' for x in ar)); humans-=human_hits
-            ad=max(0,ad-max(0,human_hits-sum(x=='Farmer' for x in ar)))
+            farmer_hits=sum(x=='Farmer' for x in ar)
+            human_hits=min(humans,farmer_hits+(ad if d is None else 0)); humans-=human_hits
+            if d is None: ad=0
             region.human_token=humans or None; region.human_revealed=bool(humans)
         retreat=origin_region or next((source for source,_,_ in ctx['origins']),None) or self.find_retreat_region(region,a)
         dretreat=self.find_retreat_region(region,d) if d is not None else None
@@ -637,7 +641,7 @@ class Game:
             attacker=a,defender=d,region=region,origin=origin_region,retreat=retreat,defender_retreat=dretreat,
             before_attacker=before_a,before_defender=before_d,attacker_rolls=ar,defender_rolls=dr,
             attack_damage=attack_damage,defense_damage=dd,attacker_bonus=ab,defender_bonus=db,
-            humans_before=humans_before,humans_after=humans,human_killed=humans_before-humans,
+            humans_before=humans_before,humans_after=humans,human_killed=humans_before-humans,farmer_hits=min(humans_before,sum(x=='Farmer' for x in ar)),
             notes=lines[2:],damage_queue=[(a,dd,retreat)]+([(d,ad,dretreat)] if d is not None else []),
             damage_results={})
         self.continue_combat_damage()
@@ -646,25 +650,28 @@ class Game:
         ctx=self.battle_context; pending=ctx['pending_exchange']; region=pending['region']
         while pending['damage_queue']:
             idx,damage,retreat=pending['damage_queue'][0]
-            choices=self.damage_allocations(idx,region,damage)
-            unique={(x['killed_healthy'],x['wounded'],x['killed_injured']) for x in choices}
-            if len(unique)>1 and not self.players[idx].is_ai_slot:
+            humans=(region.human_token or 0) if idx==pending['defender'] else 0
+            choices=self.damage_allocations(idx,region,damage,humans)
+            if damage>0 and choices and not self.players[idx].is_ai_slot:
                 options=[]
                 for i,choice in enumerate(choices):
-                    options.append(dict(choice,value=str(i),label=f"{choice['wounded']} healthy injured · {choice['killed_healthy']} healthy killed · {choice['killed_injured']} injured killed"))
+                    options.append(dict(choice,value=str(i),label=f"{choice['wounded']} healthy injured · {choice['killed_healthy']} healthy killed · {choice['killed_injured']} injured killed · {choice['killed_humans']} humans killed"))
                 ctx['stage']='damage'
                 ctx['deadline']=time.monotonic()+BATTLE_RESPONSE_SECONDS if self.battle_wait_mode=='active' else None
-                self.events.append(dict(kind='battle_damage',idx=idx,region=region,damage=damage,options=options))
+                self.events.append(dict(kind='battle_damage',idx=idx,region=region,damage=min(damage,region.healthy_herds.get(idx,0)*2+region.injured_herds.get(idx,0)+humans),options=options))
                 self.status=f'{self.players[idx].species}: choose how to assign battle damage.'
                 return
-            result=self.apply_combat_damage(idx,region,damage,retreat)
+            allocation=choices[0] if choices and humans else None
+            if allocation and allocation['killed_humans']:
+                region.human_token=humans-allocation['killed_humans'] or None
+            result=self.apply_combat_damage(idx,region,damage,retreat,allocation)
             pending['damage_results'][idx]=result
             pending['damage_queue'].pop(0)
         self.finish_combat_exchange()
 
     def finish_combat_exchange(self):
         ctx=self.battle_context; pending=ctx['pending_exchange']; region=pending['region']
-        a=pending['attacker']; d=pending['defender']; humans=pending['humans_after']; lines=pending['notes']
+        a=pending['attacker']; d=pending['defender']; humans=region.human_token or 0; lines=pending['notes']
         aloss=sum(pending['damage_results'].get(a,{}).get(k,0) for k in ('killed_healthy','killed_injured'))
         dloss=sum(pending['damage_results'].get(d,{}).get(k,0) for k in ('killed_healthy','killed_injured')) if d is not None else 0
         retreat=pending['retreat']; dretreat=pending['defender_retreat']
@@ -676,9 +683,10 @@ class Game:
         alive=region.total_herds(a)>0; defended=bool(humans or (d is not None and region.total_herds(d)))
         if alive and not defended:
             lines.append('Attacker takes control.')
-            if d is not None:
-                if region.barn_owner==d: region.barn_owner=None
-                if region.armory_owner==d: region.armory_owner=None
+            conquered=ctx.get('original_defender')
+            if conquered is not None:
+                if region.barn_owner==conquered: region.barn_owner=None
+                if region.armory_owner==conquered: region.armory_owner=None
                 if region.turmoil:
                     lines.append('The region was already in Turmoil; no conquest VP was awarded.')
                 else:
@@ -701,8 +709,9 @@ class Game:
             origin=f'{pending["origin"].q},{pending["origin"].r}' if pending['origin'] else None, outcome=outcome, can_retreat=retreat is not None,
             attacker_rolls=pending['attacker_rolls'], defender_rolls=pending['defender_rolls'],
             attack_damage=attack_damage, defense_damage=defense_damage, attacker_bonus=pending['attacker_bonus'], defender_bonus=pending['defender_bonus'],
+            farmer_hits=pending['farmer_hits'],
             attacker_before=pending['before_attacker'], defender_before=pending['before_defender'], attacker_after=after_a, defender_after=after_d,
-            humans_before=pending['humans_before'], humans_after=humans, humans_killed=pending['human_killed'],
+            humans_before=pending['humans_before'], humans_after=humans, humans_killed=pending['humans_before']-humans,
             attacker_losses=aloss, defender_losses=dloss, attacker_damage=attacker_damage, defender_damage=defender_damage,
             attacker_escaped=attacker_damage.get('escaped',0), defender_escaped=defender_damage.get('escaped',0),
             attacker_origins=[dict(region=f'{src.q},{src.r}',healthy=h,injured=n) for src,h,n in ctx['origins']], notes=lines)
@@ -725,42 +734,67 @@ class Game:
             r.injured_herds.get(idx,0) and r not in self.nuked_regions for r in self.regions
         )
 
-    def retreat_attackers_to_sources(self, context):
-        region=context['region']; idx=context['attacker']
-        healthy=region.healthy_herds.get(idx,0)
-        injured=region.injured_herds.get(idx,0)
+    def battle_retreat_targets(self, context, idx):
+        return [r for r in self.neighbors(context['region']) if r.controlling_player()==idx]
+
+    def battle_retreat_allocation(self, context, idx, allocations):
+        region=context['region']; targets=self.battle_retreat_targets(context,idx)
+        healthy=region.healthy_herds.get(idx,0); injured=region.injured_herds.get(idx,0)
+        if not targets or not healthy+injured: raise ValueError('No legal retreat region.')
+        if allocations is None and len(targets)==1:
+            allocations=[dict(region=f'{targets[0].q},{targets[0].r}',healthy=healthy,injured=injured)]
+        if not isinstance(allocations,list) or not allocations: raise ValueError('Allocate all surviving herds to adjacent properties.')
+        result=[]; seen=set()
+        for item in allocations:
+            if not isinstance(item,dict): raise ValueError('Invalid retreat allocation.')
+            target=self.region(item.get('region')); h=item.get('healthy'); n=item.get('injured')
+            if target not in targets or target in seen or type(h) is not int or type(n) is not int or h<0 or n<0 or not h+n:
+                raise ValueError('Invalid retreat allocation.')
+            seen.add(target); result.append((target,h,n))
+        if sum(h for _,h,_ in result)!=healthy or sum(n for _,_,n in result)!=injured:
+            raise ValueError('Allocate all surviving healthy and injured herds.')
+        return result
+
+    def retreat_battle_herds(self, context, idx, allocations):
+        region=context['region']
         region.healthy_herds[idx]=0; region.injured_herds[idx]=0; region.cleanup()
-        returned=0
-        for source,source_healthy,source_injured in context['origins']:
-            capacity=source_healthy+source_injured
-            count=min(capacity,healthy+injured)
-            h=min(healthy,count)
-            n=min(injured,count-h)
-            source.add_herds(idx,h,healthy=True); source.add_herds(idx,n,healthy=False)
-            healthy-=h; injured-=n; returned+=h+n
-        if healthy+injured:
-            fallback=context['origin'] or self.find_retreat_region(region,idx)
-            if fallback is None: return False
-            fallback.add_herds(idx,healthy,healthy=True); fallback.add_herds(idx,injured,healthy=False)
-            returned+=healthy+injured
-        return returned>0
+        for target,healthy,injured in allocations:
+            target.add_herds(idx,healthy,True); target.add_herds(idx,injured,False)
 
     def finish_battle_round(self):
         context=self.battle_context
         attacker=context['attacker']; defender=context['defender']
         choice=context['ready'][attacker]
-        if choice=='retreat':
-            if not self.retreat_attackers_to_sources(context): raise ValueError('No legal retreat region.')
+        defender_choice=context['ready'].get(defender)
+        if choice=='retreat' or defender_choice=='retreat':
+            idx=attacker if choice=='retreat' else defender
+            allocations=context['retreats'][idx]
+            self.retreat_battle_herds(context,idx,allocations)
+            self.add_log(f'{self.players[idx].species} retreated from {context["region"].q},{context["region"].r}.')
+            self.last_roll_text=self.turn_log[-1]
+            if idx==defender and context['region'].human_token:
+                context['defender']=None; context['ready']={}; context['retreats']={}; context['deadline']=None
+                self.combat_exchange(attacker,context['region'],None,context['origin'])
+                return
             result=dict(self.last_battle); result.pop('id',None)
-            result.update(outcome='retreated',retreat_to=', '.join(f'{r.q},{r.r}' for r,_,_ in context['origins']),
-                         notes=result['notes'][:-1]+['Surviving attackers returned to their starting properties.'])
+            if idx==defender:
+                region=context['region']
+                if region.barn_owner==defender: region.barn_owner=None
+                if region.armory_owner==defender: region.armory_owner=None
+                if not region.turmoil:
+                    self.players[attacker].vp_tokens+=1; region.turmoil=True
+                    note='Defender retreated. Conquest: +1 VP token; Turmoil placed.'
+                else: note='Defender retreated. No conquest VP: region already in Turmoil.'
+                outcome='victory'
+            else:
+                note='Attacker retreated to adjacent properties.'; outcome='retreated'
+            self.finish_battle(context['region'])
+            result.update(outcome=outcome,retreat_to=', '.join(f'{r.q},{r.r}' for r,_,_ in allocations),
+                         notes=result['notes'][:-1]+[note])
             self.battle_record(**result)
             context['exchanges'][-1]=self.last_battle.copy()
-            self.add_log(f'{self.players[attacker].species} retreated from {context["region"].q},{context["region"].r}.')
-            self.last_roll_text=self.turn_log[-1]
-            self.finish_battle(context['region'])
             return
-        context['ready']={}
+        context['ready']={}; context['retreats']={}
         context['deadline']=None
         self.combat_exchange(attacker,context['region'],defender,context['origin'])
 
@@ -787,12 +821,10 @@ class Game:
         if idx in context['ready']:
             raise ValueError('You have already readied for this exchange.')
         choice=data.get('choice')
-        if idx==context['attacker']:
-            if choice not in ('continue','retreat'): raise ValueError('Choose continue or retreat.')
-            if choice=='retreat' and not context['origins'] and self.find_retreat_region(context['region'],idx) is None:
-                raise ValueError('No legal retreat region.')
-        elif choice!='ready':
-            raise ValueError('The defender may ready or use an eligible Field Hospital.')
+        if choice=='ready' and idx==context['defender']: choice='continue'
+        if choice not in ('continue','retreat'): raise ValueError('Choose continue or retreat.')
+        if choice=='retreat':
+            context['retreats'][idx]=self.battle_retreat_allocation(context,idx,data.get('allocations'))
         context['ready'][idx]=choice
         participants=[context['attacker']]+([context['defender']] if context['defender'] is not None else [])
         if all(i in context['ready'] for i in participants):
@@ -981,8 +1013,10 @@ class Game:
             pending=self.battle_context.get('pending_exchange') if self.battle_context else None
             if not pending or not pending['damage_queue'] or pending['damage_queue'][0][0]!=idx:
                 raise ValueError('Battle damage is no longer pending.')
-            allocation={key:options[int(choice)][key] for key in ('killed_healthy','wounded','killed_injured')}
+            allocation={key:options[int(choice)][key] for key in ('killed_healthy','wounded','killed_injured','killed_humans')}
             _,damage,retreat=pending['damage_queue'].pop(0)
+            if allocation['killed_humans']:
+                e['region'].human_token=(e['region'].human_token or 0)-allocation['killed_humans'] or None
             pending['damage_results'][idx]=self.apply_combat_damage(idx,e['region'],damage,retreat,allocation)
             self.events.pop()
             self.battle_context['deadline']=None
@@ -1602,10 +1636,13 @@ class Game:
                 if idx==context['attacker']:
                     region=context['region']; defender=context['defender']
                     defense=(region.total_herds(defender) if defender is not None else 0)+(region.human_token or 0)
-                    can_retreat=bool(context['origins']) or self.find_retreat_region(region,idx) is not None
+                    targets=self.battle_retreat_targets(context,idx)
+                    can_retreat=bool(targets)
                     choice='continue' if not can_retreat or (context['round']<4 and region.total_herds(idx)+self.armory_count(idx)>defense) else 'retreat'
+                    if choice=='retreat':
+                        context['retreats'][idx]=[(targets[0],region.healthy_herds.get(idx,0),region.injured_herds.get(idx,0))]
                 else:
-                    choice='ready'
+                    choice='continue'
                 context['ready'][idx]=choice
             if all(idx in context['ready'] for idx in participants):
                 self.finish_battle_round()
@@ -1888,16 +1925,24 @@ class Game:
             battle_flow=dict(stage=c['stage'],attacker=c['attacker'],defender=c['defender'],
                 region=f'{c["region"].q},{c["region"].r}',round=c['round'],
                 ready={str(i):i in c['ready'] for i in participants},
-                can_retreat=bool(c['origins']) or self.find_retreat_region(c['region'],c['attacker']) is not None,
+                properties=self.battle_property_snapshots(c),
+                origins=[f'{r.q},{r.r}' for r,_,_ in c['origins']],
                 response_mode=self.battle_wait_mode,seconds_remaining=max(0,int(c['deadline']-time.monotonic())) if c['deadline'] else None)
+            pending=c.get('pending_exchange')
+            if pending:
+                battle_flow.update(attacker_rolls=pending['attacker_rolls'],defender_rolls=pending['defender_rolls'],
+                    attack_damage=pending['attack_damage'],defense_damage=pending['defense_damage'],farmer_hits=pending['farmer_hits'],
+                    attacker_bonus=pending['attacker_bonus'],defender_bonus=pending['defender_bonus'])
             if viewer in participants:
                 battle_flow['my_ready']=viewer in c['ready']
+                battle_flow['retreat_targets']=[f'{r.q},{r.r}' for r in self.battle_retreat_targets(c,viewer)] if c['stage']=='round' and c['region'].total_herds(viewer) else []
+                battle_flow['can_retreat']=bool(battle_flow['retreat_targets'])
                 battle_flow['can_hospital']=self.can_play_battle_hospital(viewer) if c['stage'] in ('round','summary') else False
                 battle_flow['my_role']='attacker' if viewer==c['attacker'] else 'defender'
         if self.battle_context is not None:
             exchanges=self.battle_context['exchanges']
             battle=dict(exchanges[-1]) if exchanges else None
-            if battle is not None: battle['exchanges']=[dict(exchange) for exchange in exchanges]
+            if battle is not None: battle['exchanges']=[{key:value for key,value in exchange.items() if key!='exchanges'} for exchange in exchanges]
         else:
             battle=self.battle_reports.get(viewer) if viewer is not None else self.last_battle
         roll_notice=None
