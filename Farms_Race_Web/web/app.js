@@ -75,9 +75,11 @@ function closeBattle(){const b=state?.game?.battle,flow=state?.game?.battle_flow
 function battleFigure(kind,index,unitKey,selectable){
  const damage=selectable?(battleDraft?.damage?.[unitKey]||0):0,healthy=kind==='healthy',dead=damage===(healthy?2:1),heart=healthy&&damage===0;
  const name=kind==='human'?'Human':animals[index]+' herd',status=dead?'will be killed':kind==='human'?'one HP':heart?'healthy':'injured',image=kind==='human'?'/assets/human_farmer.png?v=1':animal(animals[index]);
- const content=`<img src="${image}" alt="">${heart?'<span class="battle-heart" aria-hidden="true">♥</span>':''}<small>${dead?'Dead':heart?'Healthy':kind==='human'?'Human':'Injured'}</small>`;
- return selectable?`<button type="button" class="battle-figure ${dead?'selected-dead':''}" data-damage-unit="${esc(unitKey)}" aria-label="${esc(name)} · ${status}. Select to change damage.">${content}</button>`:`<span class="battle-figure ${dead?'selected-dead':''}" role="img" aria-label="${esc(name)} · ${status}">${content}</span>`;
+ const full=selectable&&battleDamageTotal()>=state.game.event.damage;
+ const content=`<img src="${image}" alt="">${heart?'<span class="battle-heart" aria-hidden="true">♥</span>':''}${damage?`<span class="battle-damage-mark">-${damage}</span>`:''}<small>${dead?'Dead':heart?'Healthy':kind==='human'?'Human':'Injured'}</small>`;
+ return selectable?`<button type="button" class="battle-figure ${dead?'selected-dead':''}" data-damage-unit="${esc(unitKey)}" ${full&&!damage?'disabled':''} aria-label="${esc(name)} · ${status} · ${damage} damage selected. Select to change damage.">${content}</button>`:`<span class="battle-figure ${dead?'selected-dead':''}" role="img" aria-label="${esc(name)} · ${status}">${content}</span>`;
 }
+function battleDamageTotal(){return Object.values(battleDraft?.damage||{}).reduce((a,n)=>a+n,0)}
 function battleTargetUnits(target,flow,event){
  const selectable=flow.stage==='damage'&&event?.kind==='battle_damage'&&event.idx===state.me;
  const groups=[flow.attacker,...(flow.defender===null?[]:[flow.defender])].map(idx=>{
@@ -89,16 +91,25 @@ function battleTargetUnits(target,flow,event){
  const neutral=flow.defender===null&&Number.isInteger(target.humans)?`<div class="battle-unit-group"><b>Humans</b><div class="battle-figures">${Array.from({length:target.humans},(_,i)=>battleFigure('human',null,`neutral${i}`,false)).join('')}</div></div>`:'';
  return groups+neutral||'<p class="muted">No units remain.</p>';
 }
-function battleScene(flow,event){
+function battleScene(flow){
  const properties=flow.properties||[],target=properties.find(p=>p.target);if(!target)return '<p class="muted">Battle properties unavailable.</p>';
- const cells={'0,-1':'1 / 1','1,-1':'1 / 3','-1,0':'2 / 1','1,0':'2 / 3','-1,1':'3 / 1','0,1':'3 / 3'};
- const adjacent=properties.filter(p=>!p.target).map(p=>{
-  const position=cells[`${p.q-target.q},${p.r-target.r}`];if(!position)return '';
-  const owner=p.owner===null?(p.humans?'Humans':'Neutral'):animals[p.owner],eligible=flow.retreat_targets?.includes(p.id),allocation=battleDraft?.retreat?.[p.id]||{healthy:0,injured:0},own=target.healthy?.[state.me]||0,injured=target.injured?.[state.me]||0;
-  const inputs=eligible&&battleDraft?.retreating?`<label>Healthy <input type="number" min="0" max="${own}" value="${allocation.healthy}" data-retreat-region="${esc(p.id)}" data-retreat-health="healthy"></label><label>Injured <input type="number" min="0" max="${injured}" value="${allocation.injured}" data-retreat-region="${esc(p.id)}" data-retreat-health="injured"></label>`:'';
-  return `<div class="battle-neighbor ${eligible&&battleDraft?.retreating?'eligible':''}" style="grid-area:${position}"><img src="${terrain(p.resource)}" alt=""><b>${esc(owner)}</b><small>Hex ${esc(p.id)}${flow.origins?.includes(p.id)?' · Origin':''}</small>${inputs}</div>`;
+ const shown=properties.filter(p=>p.target||flow.origins?.includes(p.id));
+ const positioned=shown.map(p=>({p,x:Math.sqrt(3)*R*(p.q+p.r/2),y:1.5*R*p.r}));
+ const xs=positioned.map(x=>x.x),ys=positioned.map(x=>x.y),left=Math.min(...xs)-54,top=Math.min(...ys)-54,width=Math.max(...xs)-left+54,height=Math.max(...ys)-top+54;
+ const hexes=positioned.map(({p,x,y},i)=>{
+  const points=hexpoints(x,y),owner=p.owner===null?(p.humans?'Humans':'Neutral'):animals[p.owner],label=p.target?'TARGET':'ORIGIN';
+  return `<g data-battle-property="${esc(p.id)}"><title>${esc(`${label} · ${owner} · Hex ${p.id}`)}</title><clipPath id="battle-hex-${i}"><polygon points="${points}"/></clipPath><image href="${terrain(p.resource)}" x="${x-53}" y="${y-53}" width="106" height="106" preserveAspectRatio="xMidYMid slice" clip-path="url(#battle-hex-${i})"/><polygon points="${points}" fill="#101b12" fill-opacity=".4" stroke="${p.target?'#e7c77d':'#a2bb91'}" stroke-width="3"/><text x="${x}" y="${y-13}" text-anchor="middle" class="battle-stage-label">${label}</text><text x="${x}" y="${y+3}" text-anchor="middle" class="battle-stage-label">${esc(owner)}</text><text x="${x}" y="${y+19}" text-anchor="middle" class="battle-stage-detail">Hex ${esc(p.id)}</text></g>`;
  }).join('');
- return `<div class="battle-scene">${adjacent}<section class="battle-round-target" style="background-image:linear-gradient(#142019bb,#142019ed),url('${terrain(target.resource)}')"><h3>Target · ${esc(target.owner===null?(target.humans?'Humans':'Neutral'):animals[target.owner])}</h3><p>Hex ${esc(target.id)} · ${esc(target.resource)}</p>${battleTargetUnits(target,flow,event)}</section></div>`;
+ return `<section class="battle-properties"><h3>Battle properties</h3><svg class="battle-properties-map" viewBox="${left} ${top} ${width} ${height}" role="img" aria-label="Target and attack origins, arranged as on the game board">${hexes}</svg></section>`;
+}
+function battleRetreatChoices(flow,target){
+ if(!battleDraft?.retreating)return '';
+ const own=target.healthy?.[state.me]||0,injured=target.injured?.[state.me]||0;
+ const choices=(flow.properties||[]).filter(p=>flow.retreat_targets?.includes(p.id)).map(p=>{
+  const allocation=battleDraft.retreat[p.id]||{healthy:0,injured:0};
+  return `<div class="battle-retreat-choice"><img src="${terrain(p.resource)}" alt=""><b>Hex ${esc(p.id)}</b><label>Healthy <input type="number" min="0" max="${own}" value="${allocation.healthy}" data-retreat-region="${esc(p.id)}" data-retreat-health="healthy"></label><label>Injured <input type="number" min="0" max="${injured}" value="${allocation.injured}" data-retreat-region="${esc(p.id)}" data-retreat-health="injured"></label></div>`;
+ }).join('');
+ return `<section class="battle-retreat"><h3>Retreat destinations</h3><div class="battle-retreat-list">${choices}</div></section>`;
 }
 function syncBattle(force=false){
  const g=state?.game,b=g?.battle;let flow=g?.battle_flow;
@@ -117,11 +128,11 @@ function syncBattle(force=false){
  const assigning=flow.stage==='damage'&&event?.kind==='battle_damage'&&event.idx===state.me,ready=flow.my_ready;
  let message='',controls='';
  if(flow.stage==='damage'){
-  message=assigning?`Assign ${event.damage} damage to your units. Click a unit to cycle its damage, then apply.`:`Waiting for ${esc(g.players[event?.idx]?.species||'a player')} to apply damage.`;
-  if(assigning)controls='<button data-battle="apply-damage" class="primary">Apply damage</button>';
+  message=assigning?'Select your units to assign damage. Select again to change or remove it.':`Waiting for ${esc(g.players[event?.idx]?.species||'a player')} to apply damage.`;
+  if(assigning)controls=`<button data-battle="apply-damage" class="primary" ${battleDamageTotal()!==event.damage?'disabled':''}>Apply damage</button>`;
   else if(!participant)controls='<button data-battle="viewer-close" class="ghost">Close</button>';
  }else if(flow.stage==='round'){
-  message=!participant?'Waiting for the combatants to decide.':ready?'Your decision is submitted. Waiting for the other player.':battleDraft.retreating?'Allocate every surviving herd among highlighted adjacent properties.':'Choose whether to continue or retreat.';
+  message=!participant?'Waiting for the combatants to decide.':ready?'Your decision is submitted. Waiting for the other player.':battleDraft.retreating?'Allocate every surviving herd among the retreat destinations.':'Choose whether to continue or retreat.';
   if(participant&&!ready)controls=battleDraft.retreating?'<button data-battle="cancel-retreat" class="ghost">Cancel</button><button data-battle="apply-retreat" class="primary">Apply retreat</button>':`<button data-battle="retreat" class="ghost" ${flow.can_retreat?'':'disabled'}>Retreat</button><button data-battle="continue" class="primary">Continue battle</button>`;
   else if(!participant)controls='<button data-battle="viewer-close" class="ghost">Close</button>';
   if(flow.can_hospital&&!ready&&!battleDraft.retreating)controls+='<button data-battle="hospital" class="ghost">Use Field Hospital</button>';
@@ -130,11 +141,11 @@ function syncBattle(force=false){
   controls=participant?`<button data-battle="dismiss" class="primary">${battleArchived?'Close report':'Close report and continue'}</button>`:'<button data-battle="viewer-close" class="ghost">Close</button>';
   if(flow.can_hospital)controls+='<button data-battle="hospital" class="ghost">Use Field Hospital</button>';
  }
- const attack=flow.attack_damage??b?.attack_damage,defense=flow.defense_damage??b?.defense_damage,farmer=flow.farmer_hits??b?.farmer_hits??0;
- const rolls=(side,idx)=>{const dice=flow[`${side}_rolls`]??b?.[`${side}_rolls`]??[],bonus=flow[`${side}_bonus`]??b?.[`${side}_bonus`]??0;return `${esc(idx===null?'Humans':animals[idx])}: ${dice.length?dice.map(esc).join(', '):'no dice'}${bonus?` (+${bonus} armory)`:''}`};
+ const attack=flow.attack_damage??b?.attack_damage,defense=flow.defense_damage??b?.defense_damage,target=flow.properties?.find(p=>p.target);
  const history=(b?.exchanges||[]).filter(x=>x.round<flow.round);
- battleBody.innerHTML=`<div class="battle-head"><div class="eyebrow">COMBAT REPORT · ROUND ${flow.round}</div><h2>Battle Round Results</h2><p>${attack??0} attack damage · ${defense??0} defense damage${farmer?` · ${farmer} farmer hit${farmer===1?'':'s'} on humans`:''}</p><p>${rolls('attacker',flow.attacker)} · ${rolls('defender',flow.defender)}</p></div>${battleScene(flow,event)}<div class="battle-outcome"><b>${message}</b>${assigning?`<p>Selected: <span data-damage-total>0</span> / ${event.damage} damage. White hearts mark healthy herds; humans have one HP.</p>`:''}${flow.seconds_remaining!==null&&flow.seconds_remaining!==undefined?`<p class="battle-countdown">Automatic response in ${flow.seconds_remaining} seconds</p>`:''}${flow.stage==='summary'&&b?.notes?.length?`<p>${b.notes.map(esc).join('<br>')}</p>`:''}</div>${history.length?`<details class="battle-history"><summary>Earlier rounds</summary>${history.map(x=>`<p>Round ${x.round}: ${x.attack_damage} attack damage · ${x.defense_damage} defense damage · ${x.attacker_losses} attacking herds lost · ${x.defender_losses} defending herds and ${x.humans_killed} humans lost</p>`).join('')}</details>`:''}<div class="battle-buttons">${controls}</div>`;
- const total=battleBody.querySelector('[data-damage-total]');if(total)total.textContent=Object.values(battleDraft.damage).reduce((a,n)=>a+n,0);
+ const selected=battleDamageTotal(),remaining=assigning?event.damage-selected:0;
+ const progress=assigning?`<div class="battle-damage-progress" role="status" aria-live="polite"><b>Your side took ${event.damage} damage</b><div class="battle-damage-pips" aria-hidden="true">${Array.from({length:event.damage},(_,i)=>`<span class="${i<selected?'allocated':''}">${i<selected?'✓':'•'}</span>`).join('')}</div><strong>${selected} allocated · ${remaining} remaining</strong></div>`:'';
+ battleBody.innerHTML=`<div class="battle-head"><div class="eyebrow">COMBAT REPORT · ROUND ${flow.round}</div><h2>Battle Round Results</h2><p>${attack??0} Attacker Damage · ${defense??0} Defender Damage</p></div>${battleScene(flow)}${target?`<section class="battle-combatants"><h3>Units in the battle</h3>${progress}${battleTargetUnits(target,flow,event)}</section>${battleRetreatChoices(flow,target)}`:''}<div class="battle-outcome"><b>${message}</b>${assigning?'<p>White hearts mark healthy herds; humans have one HP.</p>':''}${flow.seconds_remaining!==null&&flow.seconds_remaining!==undefined?`<p class="battle-countdown">Automatic response in ${flow.seconds_remaining} seconds</p>`:''}${flow.stage==='summary'&&b?.notes?.length?`<p>${b.notes.map(esc).join('<br>')}</p>`:''}</div>${history.length?`<details class="battle-history"><summary>Earlier rounds</summary>${history.map(x=>`<p>Round ${x.round}: ${x.attack_damage} Attacker Damage · ${x.defense_damage} Defender Damage · ${x.attacker_losses} attacking herds lost · ${x.defender_losses} defending herds and ${x.humans_killed} humans lost</p>`).join('')}</details>`:''}<div class="battle-buttons">${controls}</div>`;
  if(!battleDialog.open)battleDialog.showModal();
 }
 function openBattleReport(){const b=state?.game?.battle,flow=state?.game?.battle_flow;if(!flow?.my_role&&!battleParticipant(b)){toast('No battle report is available.');return}if(battleDialog.open){battleDialog.focus();return}dismissedBattle=null;shownBattle=null;syncBattle(true);if(!battleDialog.open)toast('Battle report is unavailable.')}
@@ -146,7 +157,7 @@ battleDialog.addEventListener('cancel',e=>{e.preventDefault();closeBattle()});
 battleDialog.addEventListener('input',e=>{const input=e.target.closest('[data-retreat-region]');if(!input||!battleDraft)return;const id=input.dataset.retreatRegion,kind=input.dataset.retreatHealth;battleDraft.retreat[id]||={healthy:0,injured:0};battleDraft.retreat[id][kind]=Number(input.value)});
 battleDialog.addEventListener('click',e=>{
  const unit=e.target.closest('[data-damage-unit]');
- if(unit){const key=unit.dataset.damageUnit,max=key.startsWith('h')?2:1;battleDraft.damage[key]=((battleDraft.damage[key]||0)+1)%(max+1);syncBattle(true);return}
+ if(unit&&!unit.disabled){const key=unit.dataset.damageUnit,max=key.startsWith('h')?2:1,current=battleDraft.damage[key]||0,next=(current+1)%(max+1);battleDraft.damage[key]=battleDamageTotal()-current+next>state.game.event.damage?0:next;syncBattle(true);battleBody.querySelector(`[data-damage-unit="${key}"]`)?.focus();return}
  const button=e.target.closest('[data-battle]');if(!button||button.disabled||busy)return;
  const command=button.dataset.battle;
  if(command==='viewer-close'||command==='dismiss'){closeBattle();return}
