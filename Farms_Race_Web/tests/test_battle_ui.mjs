@@ -22,6 +22,22 @@ function loadBattle() {
   return {context, handlers, run: code => runInNewContext(code, context)};
 }
 
+test('mutation selection displays the offered cards and descriptions to the chooser', () => {
+  const {run} = loadBattle();
+  run(`rules={mutations:{Lucky:'Choose resources.',Flying:'Move freely.',Zombie:'Return herds.'}};
+    state={me:0,host:false,game:{mutation_count:2,allow_duplicate_mutations:false,status:'Choose mutations.',
+      players:[{species:'Cows'},{species:'Sheep'}],setup:{stage:'mutation_choose',current:0,mutation_offer:['Lucky','Flying','Zombie']}}};
+    renderSetup()`);
+  assert.match(run('app.innerHTML'), /Choose exactly 2 of these 3/);
+  assert.match(run('app.innerHTML'), /Choose resources/);
+  assert.equal((run('app.innerHTML').match(/type="checkbox"/g)||[]).length,3);
+  run('state.me=1;state.game.setup.mutation_offer=null;renderSetup()');
+  assert.match(run('app.innerHTML'), /Waiting for Cows/);
+  assert.doesNotMatch(run('app.innerHTML'), /Choose resources/);
+  run("state.me=0;state.game.mutation_count=1;state.game.setup.mutation_offer=['Lucky','Flying'];renderSetup()");
+  assert.equal((run('app.innerHTML').match(/type="radio"/g)||[]).length,2);
+});
+
 test('trade controls exclude opted-out factions without pausing the turn', () => {
   const {run} = loadBattle();
   run(`state={me:1,game:{current:0,player_trading:true,trade_pending:false,players:[

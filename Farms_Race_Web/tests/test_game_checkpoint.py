@@ -7,6 +7,19 @@ from game_checkpoint import dump_game, load_game
 
 
 class GameCheckpointTests(unittest.TestCase):
+    def test_pending_mutation_choice_survives_checkpoint(self):
+        game = Game({'Cows':'Host','Sheep':'Guest'}, draft=True, factions=['Cows','Sheep'])
+        game.setup.update(stage='choose',order=[0,1],pending=[])
+        for idx in (0,1):
+            q,r=game.starting_coords()[idx]
+            game.action(idx,'setup_choose',{'region':f'{q},{r}'})
+        offer=game.snapshot(0)['setup']['mutation_offer']
+        restored=load_game(dump_game(game))
+        self.assertEqual(restored.snapshot(0)['setup']['mutation_offer'],offer)
+        restored.action(0,'mutation_choose',{'mutations':[offer[1]]})
+        self.assertEqual(restored.players[0].mutation,offer[1])
+        self.assertIsNone(restored.snapshot(0)['setup']['mutation_offer'])
+
     def test_round_trip_preserves_references_and_gameplay(self):
         game = Game({'Pigs': 'Host', 'Chickens': 'Guest'}, factions=['Pigs', 'Chickens'])
         region = game.regions[0]

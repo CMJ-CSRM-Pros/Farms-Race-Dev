@@ -1266,7 +1266,7 @@ class Game:
         if type(player_trading) is not bool: raise ValueError("Invalid player trading setting.")
         if type(target_vp) is not int or not TARGET_VP <= target_vp <= 20: raise ValueError("Invalid victory point target.")
         if not draft and turn_order_mode != "default": raise ValueError("Dice-based turn order requires pre-game setup.")
-        if type(mutation_count) is not int or not 1 <= mutation_count <= 4 or (not allow_duplicate_mutations and mutation_count * len(factions) > len(MUTATIONS)):
+        if type(mutation_count) is not int or not 1 <= mutation_count <= 4 or (not allow_duplicate_mutations and mutation_count * len(factions) + int(draft) > len(MUTATIONS)):
             raise ValueError("Invalid mutation distribution.")
         if type(allow_duplicate_mutations) is not bool or type(double_mutation_switch) is not bool:
             raise ValueError("Invalid mutation settings.")
@@ -1300,8 +1300,18 @@ class Game:
         if self.turn_order_mode != 'default':
             self.turn_order=self.setup['order'][:]
             self.turn_order_rolls=[self.setup['rolls'][i][:] for i in range(len(self.players))]
+        if self.setup is not None and not self.mutations_assigned:
+            self.setup['stage']='mutation_choose'
+            self.setup['choices']=choices.copy()
+            self.setup['mutation_pending']=self.setup['order'][:]
+            self.setup['mutation_offer']=None
+            self.advance_mutation_choices()
+            return
         if not self.mutations_assigned:
             self.assign_mutations()
+        self.finish_mutation_choices(choices)
+
+    def finish_mutation_choices(self, choices):
         eligible=[]
         if self.double_mutation_switch and self.setup is not None:
             eligible=[i for i in self.setup['order'] if i in self.setup['doubles'] and not self.players[i].is_ai_slot]
@@ -1400,6 +1410,9 @@ class Game:
 
     def advance_setup(self):
         d=self.setup
+        if d['stage']=='mutation_choose':
+            self.advance_mutation_choices()
+            return
         if d['stage']=='mutation_switch':
             self.advance_mutation_switches()
             return
@@ -1414,6 +1427,32 @@ class Game:
             d['choices'][i]=random.choice(available)
         self.add_log('Starting-position selection order: '+', '.join(f'{self.players[i].species} ({" / ".join(map(str,d["rolls"][i]))})' for i in d['order']))
         self.finish_setup(d['choices'])
+
+    def advance_mutation_choices(self):
+        d=self.setup
+        while d['mutation_pending']:
+            idx=d['mutation_pending'][0]
+            if d['mutation_offer'] is None:
+                assigned={name for player in self.players for name in self.mutation_names(player)}
+                available=MUTATIONS if self.allow_duplicate_mutations else [name for name in MUTATIONS if name not in assigned]
+                d['mutation_offer']=random.sample(available,self.mutation_count+1)
+            if not self.players[idx].is_ai_slot:
+                self.status=f'{self.players[idx].species}: choose {self.mutation_count} mutation{"s" if self.mutation_count != 1 else ""}.'
+                return
+            self.keep_mutations(idx,random.sample(d['mutation_offer'],self.mutation_count))
+        self.mutations_assigned=True
+        self.finish_mutation_choices(d['choices'])
+
+    def keep_mutations(self,idx,selected):
+        d=self.setup
+        if (not isinstance(selected,list) or len(selected)!=self.mutation_count
+                or any(not isinstance(name,str) for name in selected)
+                or len(set(selected))!=len(selected)
+                or any(name not in d['mutation_offer'] for name in selected)):
+            raise ValueError(f'Choose exactly {self.mutation_count} of your offered mutations.')
+        self.players[idx].mutation=selected[0] if self.mutation_count==1 else selected[:]
+        d['mutation_pending'].pop(0)
+        d['mutation_offer']=None
 
     def advance_mutation_switches(self):
         d=self.setup
@@ -1498,6 +1537,12 @@ class Game:
     def setup_action(self, idx, action, data):
         d=self.setup
         if self.players[idx].is_ai_slot: raise ValueError('AI faction.')
+        if d['stage']=='mutation_choose':
+            if action!='mutation_choose' or idx!=d['mutation_pending'][0]:
+                raise ValueError('Wait for your mutation selection.')
+            self.keep_mutations(idx,data.get('mutations'))
+            self.advance_mutation_choices()
+            return
         if d['stage']=='mutation_switch':
             self.setup_mutation_switch(idx,action,data)
             return
@@ -1510,12 +1555,12 @@ class Game:
         else: raise ValueError('Wait for your setup roll or starting-position selection.')
         self.advance_setup()
 
-    def setup_snapshot(self):
+    def setup_snapshot(self, viewer=None):
         if self.setup is None: return None
         d=self.setup
         choices={str(i):f'{q},{r}' for i,(q,r) in d['choices'].items()}
-        current=(d['switch_offer']['target'] if d['switch_offer'] else d['switch_pending'][0]) if d['stage']=='mutation_switch' and (d['switch_offer'] or d['switch_pending']) else d['order'][len(d['choices'])] if d['stage']=='choose' else None
-        return dict(stage=d['stage'],rolls=[d['rolls'][i][:] for i in range(len(self.players))],pending=d['pending'][:],order=d['order'][:],choices=choices,current=current,doubles=d.get('doubles',[])[:],switch_pending=d.get('switch_pending',[])[:],switch_offer=d.get('switch_offer'))
+        current=(d['switch_offer']['target'] if d['switch_offer'] else d['switch_pending'][0]) if d['stage']=='mutation_switch' and (d['switch_offer'] or d['switch_pending']) else d['mutation_pending'][0] if d['stage']=='mutation_choose' else d['order'][len(d['choices'])] if d['stage']=='choose' else None
+        return dict(stage=d['stage'],rolls=[d['rolls'][i][:] for i in range(len(self.players))],pending=d['pending'][:],order=d['order'][:],choices=choices,current=current,doubles=d.get('doubles',[])[:],switch_pending=d.get('switch_pending',[])[:],switch_offer=d.get('switch_offer'),mutation_offer=d['mutation_offer'][:] if d['stage']=='mutation_choose' and viewer is not None and viewer==current else None)
 
     def check_winner(self, silent=False):
         self.update_nukiest()
@@ -2072,4 +2117,4 @@ class Game:
                         and all(self.players[viewer].resources[r]>=n for r,n in offer['receive'].items())))
         trade_pending=self.trade_offer is not None and (bool(trade_offers) or viewer==self.current_player_index)
         trade_offer=trade_offers[0] if trade_offers else None
-        return dict(target_vp=self.target_vp,setup=self.setup_snapshot(),map_shape_index=self.map_shape_index,starting_coords=[f'{q},{r}' for q,r in self.starting_coords()],turn_order_mode=self.turn_order_mode,turn_order=self.turn_order[:],turn_order_rolls=self.turn_order_rolls,round_roll=self.round_roll_snapshot(),battle=battle,battle_flow=battle_flow,battle_wait_mode=self.battle_wait_mode,mutation_count=self.mutation_count,allow_duplicate_mutations=self.allow_duplicate_mutations,double_mutation_switch=self.double_mutation_switch,nuke_supply=self.nuke_supply(),nuke_reports=self.nuke_reports[viewer] if viewer is not None else [],event=event,blackmail=blackmail,player_trading=self.player_trading,trade_pending=trade_pending,trade_offer=trade_offer,trade_offers=trade_offers,flying=self.flying_open,players=players,regions=regions,turn=self.turn_number,current=self.current_player_index,phase=self.phase,over=self.game_over,winner=self.winner,nukiest=self.nukiest_owner,roll=self.last_roll_text,roll_notice=roll_notice,roll_game_id=self.roll_game_id,wild_benefits=wild_benefits,log=self.turn_log[-35:],status=self.status,deck_count=len(self.spy_deck),pending=self.pending_dice)
+        return dict(target_vp=self.target_vp,setup=self.setup_snapshot(viewer),map_shape_index=self.map_shape_index,starting_coords=[f'{q},{r}' for q,r in self.starting_coords()],turn_order_mode=self.turn_order_mode,turn_order=self.turn_order[:],turn_order_rolls=self.turn_order_rolls,round_roll=self.round_roll_snapshot(),battle=battle,battle_flow=battle_flow,battle_wait_mode=self.battle_wait_mode,mutation_count=self.mutation_count,allow_duplicate_mutations=self.allow_duplicate_mutations,double_mutation_switch=self.double_mutation_switch,nuke_supply=self.nuke_supply(),nuke_reports=self.nuke_reports[viewer] if viewer is not None else [],event=event,blackmail=blackmail,player_trading=self.player_trading,trade_pending=trade_pending,trade_offer=trade_offer,trade_offers=trade_offers,flying=self.flying_open,players=players,regions=regions,turn=self.turn_number,current=self.current_player_index,phase=self.phase,over=self.game_over,winner=self.winner,nukiest=self.nukiest_owner,roll=self.last_roll_text,roll_notice=roll_notice,roll_game_id=self.roll_game_id,wild_benefits=wild_benefits,log=self.turn_log[-35:],status=self.status,deck_count=len(self.spy_deck),pending=self.pending_dice)

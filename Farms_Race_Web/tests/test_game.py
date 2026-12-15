@@ -4,6 +4,11 @@ from unittest.mock import patch
 from engine import Game, MAX_HERDS_PER_PLAYER, MUTATIONS, SPY_DECK_TEMPLATE, VP_CARDS, BARN_COST, ARMORY_COST, SPY_COST, NUKE_COST, RESOURCE_TYPES, REGION_TYPES, MAP_SHAPES, MAP_SHAPE_COUNT, ISLAND_CORE_COORDS, ISLAND_PENINSULA_COORDS
 from game_checkpoint import dump_game, load_game
 
+def choose_mutations(game):
+    while game.setup is not None and game.setup['stage']=='mutation_choose':
+        idx=game.setup['mutation_pending'][0]
+        game.action(idx,'mutation_choose',{'mutations':game.setup['mutation_offer'][:game.mutation_count]})
+
 class GameTests(unittest.TestCase):
     def setUp(self):
         random.seed(24)
@@ -28,6 +33,7 @@ class GameTests(unittest.TestCase):
         for idx in (0,1):
             q,r=g.starting_coords()[idx]
             g.action(idx,'setup_choose',{'region':f'{q},{r}'})
+        choose_mutations(g)
         self.assertIsNone(g.setup)
         self.assertEqual(g.turn_order,[0,1])
         self.assertEqual(len(g.snapshot(0)['players']),2)
@@ -47,6 +53,7 @@ class GameTests(unittest.TestCase):
             g.action(0,'setup_roll',{})
         q,r=g.starting_coords()[0]
         g.action(0,'setup_choose',{'region':f'{q},{r}'})
+        choose_mutations(g)
         self.assertIsNone(g.setup)
         self.assertEqual(len({mutation for player in g.players for mutation in player.mutation}),9)
         g.advance_turn()
@@ -554,6 +561,61 @@ class GameTests(unittest.TestCase):
         self.assertEqual(p.resources['Brick'],1)
         self.assertTrue(p.has_mutation('Lucky'))
         self.assertTrue(p.has_mutation('Hyper-Intelligent'))
+    def test_mutation_selection_is_private_validated_and_returns_discards(self):
+        slots={'Cows':'Cows','Sheep':'Sheep','Pigs':'Pigs','Chickens':'Chickens'}
+        g=Game(slots,draft=True,mutation_count=2)
+        with patch('engine.random.randint',side_effect=[1,2,3,4]):
+            for idx in range(4):g.action(idx,'setup_roll',{})
+        for idx in range(4):
+            q,r=g.starting_coords()[idx]
+            g.action(idx,'setup_choose',{'region':f'{q},{r}'})
+        first=g.snapshot(0)['setup']['mutation_offer']
+        self.assertEqual(len(first),3)
+        self.assertIsNone(g.snapshot(1)['setup']['mutation_offer'])
+        self.assertIsNone(g.snapshot(None)['setup']['mutation_offer'])
+        for invalid in ([],first,[first[0],first[0]],[first[0],'Not a mutation'],None):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                g.action(0,'mutation_choose',{'mutations':invalid})
+        with self.assertRaises(ValueError):
+            g.action(1,'mutation_choose',{'mutations':first[:2]})
+        def draw_next(available,count):
+            self.assertIn(first[2],available)
+            self.assertTrue(set(first[:2]).isdisjoint(available))
+            return list(available)[:count]
+        with patch('engine.random.sample',side_effect=draw_next):
+            g.action(0,'mutation_choose',{'mutations':first[:2]})
+        self.assertEqual(g.players[0].mutation,first[:2])
+        for idx in range(1,4):
+            offer=g.snapshot(idx)['setup']['mutation_offer']
+            self.assertEqual(len(offer),3)
+            self.assertFalse(set(offer)&{name for p in g.players[:idx] for name in g.mutation_names(p)})
+            g.action(idx,'mutation_choose',{'mutations':offer[:2]})
+        self.assertIsNone(g.setup)
+        self.assertEqual(len({name for p in g.players for name in g.mutation_names(p)}),8)
+    def test_default_mutation_choice_and_ai_takeover(self):
+        g=Game({'Cows':'Host'},draft=True,factions=['Cows','Sheep'])
+        with patch('engine.random.randint',return_value=1):
+            g.setup['stage']='choose';g.setup['order']=[0,1];g.setup['pending']=[]
+            g.action(0,'setup_choose',{'region':'-2,-2'})
+        offer=g.snapshot(0)['setup']['mutation_offer']
+        self.assertEqual(len(offer),2)
+        g.players[0].is_ai_slot=True
+        g.advance_setup()
+        self.assertIsNone(g.setup)
+        self.assertIn(g.players[0].mutation,offer)
+        self.assertNotEqual(g.players[0].mutation,g.players[1].mutation)
+    def test_duplicate_mutations_allowed_between_factions(self):
+        g=Game({'Cows':'Host','Sheep':'Guest'},draft=True,mutation_count=4,allow_duplicate_mutations=True,factions=['Cows','Sheep'])
+        g.setup.update(stage='choose',order=[0,1],pending=[])
+        with patch('engine.random.sample',side_effect=lambda population,k:list(population)[:k]):
+            for idx in range(2):
+                q,r=g.starting_coords()[idx]
+                g.action(idx,'setup_choose',{'region':f'{q},{r}'})
+            first=g.setup['mutation_offer'][:4]
+            g.action(0,'mutation_choose',{'mutations':first})
+            self.assertEqual(g.setup['mutation_offer'],MUTATIONS[:5])
+            g.action(1,'mutation_choose',{'mutations':first})
+        self.assertEqual(g.players[0].mutation,g.players[1].mutation)
     def test_double_roll_tiebreak_and_mutation_swap_requires_acceptance(self):
         slots={'Cows':'Cows','Sheep':'Sheep','Pigs':'Pigs','Chickens':'Chickens'}
         g=Game(slots,draft=True,mutation_count=2,double_mutation_switch=True)
@@ -567,6 +629,7 @@ class GameTests(unittest.TestCase):
         self.assertEqual(g.setup['order'],[0,1,2,3])
         for idx in g.setup['order']:
             g.action(idx,'setup_choose',{'region':f'{g.starting_coords()[idx][0]},{g.starting_coords()[idx][1]}'})
+        choose_mutations(g)
         self.assertEqual(g.setup['stage'],'mutation_switch')
         proposer_mutation=g.mutation_names(g.players[0])[0]
         target_mutation=g.mutation_names(g.players[2])[0]
@@ -587,6 +650,7 @@ class GameTests(unittest.TestCase):
             for idx in range(4):g.action(idx,'setup_roll',{})
         for idx in g.setup['order']:
             g.action(idx,'setup_choose',{'region':f'{g.starting_coords()[idx][0]},{g.starting_coords()[idx][1]}'})
+        choose_mutations(g)
         old=g.players[0].mutation;available=next(name for name in MUTATIONS if all(name not in g.mutation_names(p) for p in g.players))
         with patch('engine.random.choice',side_effect=lambda values:available if available in values else values[0]):
             g.action(0,'mutation_switch',{'choice':'bank','mutation':old})

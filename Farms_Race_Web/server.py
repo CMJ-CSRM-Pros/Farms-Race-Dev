@@ -305,7 +305,7 @@ class Handler(SimpleHTTPRequestHandler):
                     enabled=data.get('enabled'); count=data.get('count'); duplicates=data.get('allow_duplicates'); doubles=data.get('double_switch')
                     if type(enabled) is not bool or type(count) is not int or not 2<=count<=4 or type(duplicates) is not bool or type(doubles) is not bool:
                         raise ValueError('Invalid mutation settings.')
-                    if enabled and not duplicates and count*len(self.room.game_factions() or SPECIES)>len(MUTATION_CARD_LIBRARY):
+                    if enabled and not duplicates and count*len(self.room.game_factions() or SPECIES)+1>len(MUTATION_CARD_LIBRARY):
                         raise ValueError('That many mutations requires duplicate assignments between factions.')
                     self.room.mutation_enabled=enabled; self.room.mutation_count=count
                     self.room.allow_duplicate_mutations=duplicates; self.room.double_mutation_switch=doubles

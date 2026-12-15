@@ -82,6 +82,33 @@ body>.player-info-tooltip {
   background: #17231a;
 }
 
+.mutation-choice-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.mutation-choice-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #17231a;
+  cursor: pointer;
+}
+
+.mutation-choice-card:has(input:checked) {
+  border-color: var(--lime);
+}
+
+.mutation-choice-card span {
+  display: grid;
+  gap: 6px;
+}
+
 .controlled-resources>div {
   display: grid;
   grid-template-columns: 1fr auto;

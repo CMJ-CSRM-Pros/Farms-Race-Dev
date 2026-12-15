@@ -49,8 +49,12 @@ class HTTPTests(unittest.TestCase):
      current=req(a,'/api/state');idx=current['game']['setup']['current']
      client=a if idx==current['me'] else b if idx==1 else None
      if client:
-      available=[x for x in ('-2,-2','2,-2','-2,2','2,2') if x not in current['game']['setup']['choices'].values()]
-      req(client,'/api/action',{'rev':current['rev'],'action':'setup_choose','params':{'region':available[0]}})
+      if setup['stage']=='mutation_choose':
+       current=req(client,'/api/state')
+       req(client,'/api/action',{'rev':current['rev'],'action':'mutation_choose','params':{'mutations':current['game']['setup']['mutation_offer'][:1]}})
+      else:
+       available=[x for x in ('-2,-2','2,-2','-2,2','2,2') if x not in current['game']['setup']['choices'].values()]
+       req(client,'/api/action',{'rev':current['rev'],'action':'setup_choose','params':{'region':available[0]}})
    self.assertIsNone(req(a,'/api/state')['game']['setup'])
    self.assertEqual([r['id'] for r in req(b,'/api/state')['game']['regions']],[r['id'] for r in s['game']['regions']])
    for player in server.ROOM.game.players:player.mutation='Blue-Blooded'
