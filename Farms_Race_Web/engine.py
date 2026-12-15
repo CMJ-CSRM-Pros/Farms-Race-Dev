@@ -918,6 +918,11 @@ class Game:
             self.finish_strike(region,attacker,pocket,victim,False,None,allow_response)
 
     def finish_strike(self,r,attacker,pocket,victim,blocked=False,allocation=None,allow_response=True):
+        def property_state(viewer):
+            owner=r.controlling_player()
+            humans=(r.human_token if r.human_revealed or (owner==viewer and self.players[viewer].has_mutation('Adorable')) else '?') if r.human_token is not None else None
+            return dict(healthy=r.healthy_herds.copy(),injured=r.injured_herds.copy(),humans=humans)
+        recipients={i:property_state(i) for i in {attacker,victim} if i is not None and not self.players[i].is_ai_slot}
         if not blocked:
             self.nuked_regions.add(r)
             human_damage=2 if pocket else (r.human_token or 0)
@@ -956,7 +961,11 @@ class Game:
         label='Pocket Nuke' if pocket else 'Nuke'
         self.last_roll_text=f'{label} at {r.region_type}: '+('blocked by Hacking.' if blocked else 'resolved; Radioactive herds immune.')
         self.add_log(self.last_roll_text)
-        if allow_response and victim is not None and victim!=attacker and self.can_retaliate(victim,r): self.events.append(dict(kind='retaliate',idx=victim,region=r))
+        self.nuke_report_serial+=1
+        for i,before in recipients.items():
+            self.nuke_reports[i].append(dict(id=self.nuke_report_serial,attacker=attacker,victim=victim,pocket=pocket,blocked=blocked,
+                region=f'{r.q},{r.r}',terrain=r.region_type,resource=r.resource,before=before,after=property_state(i)))
+        if allow_response and victim is not None and victim!=attacker and self.can_retaliate(victim,r): self.events.append(dict(kind='retaliate',idx=victim,region=r,attacker=attacker))
 
     def apply_nuke_damage(self, region, attacker_index):
         self.strike(region,attacker_index)
@@ -1282,7 +1291,7 @@ class Game:
         self.spy_deck=SPY_DECK_TEMPLATE[:]; random.shuffle(self.spy_deck)
         self.battle_context=None; self.last_battle=None; self.battle_serial=0; self.battle_reports={}
         self.trade_offer=None; self.trade_counters={}; self.trade_serial=0; self.ai_trade_attempts=set()
-        self.events=[]; self.nuked_regions=set(); self.ready={}; self.flying_open=False; self.blackmail=None; self.turn_start_owners={}
+        self.events=[]; self.nuked_regions=set(); self.nuke_reports=[[] for _ in self.players]; self.nuke_report_serial=0; self.ready={}; self.flying_open=False; self.blackmail=None; self.turn_start_owners={}
         terrain=self.random_terrain() if terrain is None else list(terrain)
         if sorted(terrain)!=sorted(REGION_TYPES*5): raise ValueError("Invalid terrain layout.")
         if len(self.map_coordinates) != len(terrain): raise ValueError("Invalid map shape.")
@@ -1862,6 +1871,12 @@ class Game:
     def action(self,idx,action,data):
         def require(condition,msg):
             if not condition: raise ValueError(msg)
+        if action=='dismiss_nuke_report':
+            require(type(idx) is int and 0<=idx<len(self.players) and not self.players[idx].is_ai_slot,'Invalid player.')
+            report_id=data.get('id')
+            require(type(report_id) is int and any(report['id']==report_id for report in self.nuke_reports[idx]),'Nuclear report is no longer available.')
+            self.nuke_reports[idx]=[report for report in self.nuke_reports[idx] if report['id']!=report_id]
+            return
         require(not self.game_over,'Match is over.')
         if self.setup is not None:
             self.setup_action(idx,action,data); return
@@ -2004,7 +2019,7 @@ class Game:
         if self.events:
             e=self.events[-1]; event={'kind':e['kind'],'idx':e['idx']}
             if viewer==e['idx']:
-                event.update(region=f"{e['region'].q},{e['region'].r}" if 'region' in e else None,pocket=e.get('pocket',False),targets=[f'{r.q},{r.r}' for r in self.event_options(e)],hack=self.spy_ready(viewer,'Hacking'),pocket_ready=self.spy_ready(viewer,'Pocket Nuke'))
+                event.update(region=f"{e['region'].q},{e['region'].r}" if 'region' in e else None,attacker=e.get('attacker'),pocket=e.get('pocket',False),targets=[f'{r.q},{r.r}' for r in self.event_options(e)],hack=self.spy_ready(viewer,'Hacking'),pocket_ready=self.spy_ready(viewer,'Pocket Nuke'))
                 if e['kind']=='battle_damage': event.update(damage=e['damage'],options=e['options'])
         blackmail=None
         if self.blackmail and self.blackmail[0]==viewer:
@@ -2054,4 +2069,4 @@ class Game:
                         and all(self.players[viewer].resources[r]>=n for r,n in offer['receive'].items())))
         trade_pending=self.trade_offer is not None and (bool(trade_offers) or viewer==self.current_player_index)
         trade_offer=trade_offers[0] if trade_offers else None
-        return dict(setup=self.setup_snapshot(),map_shape_index=self.map_shape_index,starting_coords=[f'{q},{r}' for q,r in self.starting_coords()],turn_order_mode=self.turn_order_mode,turn_order=self.turn_order[:],turn_order_rolls=self.turn_order_rolls,round_roll=self.round_roll_snapshot(),battle=battle,battle_flow=battle_flow,battle_wait_mode=self.battle_wait_mode,mutation_count=self.mutation_count,allow_duplicate_mutations=self.allow_duplicate_mutations,double_mutation_switch=self.double_mutation_switch,nuke_supply=self.nuke_supply(),event=event,blackmail=blackmail,player_trading=self.player_trading,trade_pending=trade_pending,trade_offer=trade_offer,trade_offers=trade_offers,flying=self.flying_open,players=players,regions=regions,turn=self.turn_number,current=self.current_player_index,phase=self.phase,over=self.game_over,winner=self.winner,nukiest=self.nukiest_owner,roll=self.last_roll_text,roll_notice=roll_notice,roll_game_id=self.roll_game_id,wild_benefits=wild_benefits,log=self.turn_log[-35:],status=self.status,deck_count=len(self.spy_deck),pending=self.pending_dice)
+        return dict(setup=self.setup_snapshot(),map_shape_index=self.map_shape_index,starting_coords=[f'{q},{r}' for q,r in self.starting_coords()],turn_order_mode=self.turn_order_mode,turn_order=self.turn_order[:],turn_order_rolls=self.turn_order_rolls,round_roll=self.round_roll_snapshot(),battle=battle,battle_flow=battle_flow,battle_wait_mode=self.battle_wait_mode,mutation_count=self.mutation_count,allow_duplicate_mutations=self.allow_duplicate_mutations,double_mutation_switch=self.double_mutation_switch,nuke_supply=self.nuke_supply(),nuke_reports=self.nuke_reports[viewer] if viewer is not None else [],event=event,blackmail=blackmail,player_trading=self.player_trading,trade_pending=trade_pending,trade_offer=trade_offer,trade_offers=trade_offers,flying=self.flying_open,players=players,regions=regions,turn=self.turn_number,current=self.current_player_index,phase=self.phase,over=self.game_over,winner=self.winner,nukiest=self.nukiest_owner,roll=self.last_roll_text,roll_notice=roll_notice,roll_game_id=self.roll_game_id,wild_benefits=wild_benefits,log=self.turn_log[-35:],status=self.status,deck_count=len(self.spy_deck),pending=self.pending_dice)

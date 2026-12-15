@@ -4,6 +4,8 @@ The host must enable **Advanced game setup** to customize map shape and resource
 
 All players and spectators focus on the active faction's territory at the start of each turn. Battle Round Results shows the target and attack origins in their board positions, separately from the individual herds and humans. White hearts mark healthy herds. Each human player selects and applies incoming damage, including lethal damage; the indicator shows allocated and remaining damage. Zero damage resolves automatically.
 
+Nuclear strikes show participants a dismissible before-and-after view of the affected property. A defender who can retaliate may choose a response or accept the strike without retaliation. If a counterstrike waits for a defense, its results appear once that defense resolves.
+
 The host can cycle to a symmetric Island map: all Plutonium, Brick, and Weapons tiles are on the central island, while four matching Wheat/Wood peninsulas end at equally distant starting sites. Resource randomization preserves the four identical peninsula layouts and the island resource totals.
 
 Before setup, the host may enable multiple mutations per faction, choose whether mutation names can repeat between factions, and enable a doubles switch. With doubles switching enabled, players roll two six-sided dice for starting-position order (lowest total first; tied totals reroll). A human player who rolls doubles may keep their mutations, exchange one for a random unassigned mutation from the bank, or propose a mutation swap to another human player, who must accept. Every enabled mutation ability continues to apply when a faction has more than one.

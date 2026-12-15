@@ -649,6 +649,55 @@ class GameTests(unittest.TestCase):
         g.action(0,'launch_nuke',{'region':'1,0'});self.assertEqual(g.events[-1]['idx'],1);self.assertEqual(self.b.healthy_herds[1],2)
         with self.assertRaises(ValueError):g.action(0,'react',{'choice':'hack'})
         g.action(1,'react',{'choice':'hack'});self.assertEqual(self.b.healthy_herds[1],2);self.assertEqual(g.players[0].nuke_tokens_total,1);self.assertEqual(g.players[0].nuke_tokens_unspent,0);self.assertNotIn('Hacking',g.players[1].spy_cards)
+    def test_nuclear_results_and_retaliation_report_actual_damage(self):
+        g=self.g;self.prepare();self.b.add_herds(1,1,False);g.players[0].nuke_tokens_total=g.players[0].nuke_tokens_unspent=1
+        g.players[1].resources.update(NUKE_COST)
+        g.action(0,'launch_nuke',{'region':'1,0'})
+        incoming=g.snapshot(1)['nuke_reports'][0]
+        self.assertEqual((incoming['attacker'],incoming['region'],incoming['blocked']),(0,'1,0',False))
+        self.assertEqual(incoming['before']['healthy'][1],2)
+        self.assertEqual(incoming['before']['injured'][1],1)
+        self.assertEqual(incoming['after']['injured'][1],2)
+        self.assertEqual(g.snapshot(1)['event']['attacker'],0)
+        self.assertEqual(g.snapshot(2)['nuke_reports'],[])
+        with self.assertRaises(ValueError):g.action(2,'dismiss_nuke_report',{'id':incoming['id']})
+        g.action(1,'dismiss_nuke_report',{'id':incoming['id']})
+        g.action(1,'react',{'choice':'build','region':'0,0','payment':NUKE_COST})
+        result=g.snapshot(1)['nuke_reports'][0]
+        self.assertEqual((result['attacker'],result['region']),(1,'0,0'))
+        self.assertEqual(result['before']['healthy'][0],3)
+        self.assertEqual(result['after']['injured'][0],3)
+        self.assertEqual(g.players[1].nuke_tokens_total,1)
+        g.action(1,'dismiss_nuke_report',{'id':result['id']})
+        self.assertEqual(g.events[-1]['kind'],'retaliate')
+        with self.assertRaises(ValueError):g.action(1,'dismiss_nuke_report',{'id':result['id']})
+    def test_nuclear_report_waits_for_defense_and_records_block(self):
+        g=self.g;self.prepare();self.give(1,'Hacking');g.players[0].nuke_tokens_total=g.players[0].nuke_tokens_unspent=1
+        g.action(0,'launch_nuke',{'region':'1,0'})
+        self.assertEqual(g.snapshot(1)['event']['attacker'],0)
+        self.assertEqual(g.snapshot(0)['nuke_reports'],[])
+        g.action(1,'react',{'choice':'hack'})
+        result=g.snapshot(0)['nuke_reports'][0]
+        self.assertTrue(result['blocked'])
+        self.assertEqual(result['before'],result['after'])
+        self.assertEqual(g.snapshot(None)['nuke_reports'],[])
+        g.game_over=True
+        g.action(0,'dismiss_nuke_report',{'id':result['id']})
+        self.assertEqual(g.snapshot(0)['nuke_reports'],[])
+    def test_retaliation_report_arrives_after_defender_response(self):
+        g=self.g;self.prepare();self.give(0,'Hacking')
+        g.players[0].nuke_tokens_total=g.players[0].nuke_tokens_unspent=1
+        g.players[1].resources.update(NUKE_COST)
+        g.action(0,'launch_nuke',{'region':'1,0'})
+        incoming=g.snapshot(1)['nuke_reports'][0]
+        g.action(1,'dismiss_nuke_report',{'id':incoming['id']})
+        g.action(1,'react',{'choice':'build','region':'0,0','payment':NUKE_COST})
+        self.assertEqual(g.snapshot(1)['nuke_reports'],[])
+        self.assertEqual(g.snapshot(0)['event']['kind'],'strike')
+        g.action(0,'react',{'choice':'hack'})
+        result=g.snapshot(1)['nuke_reports'][0]
+        self.assertEqual(result['region'],'0,0')
+        self.assertTrue(result['blocked'])
     def test_pocket_nuke_target_and_defender_allocation(self):
         g=self.g;self.prepare();self.give(0,'Pocket Nuke')
         with self.assertRaises(ValueError):g.action(0,'play_spy',{'card':'Pocket Nuke','region':'2,2'})

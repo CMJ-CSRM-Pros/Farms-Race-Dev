@@ -391,3 +391,11 @@ body>.player-info-tooltip {
 .battle-retreat-choice label{display:flex;justify-content:space-between;align-items:center;gap:3px;margin:0}
 .battle-retreat-choice input{width:55px;min-width:0;padding:4px}
 @media(max-width:600px){.battle-properties-map{max-height:220px}.battle-figure{width:48px;min-height:62px}.battle-figure img{width:39px;height:39px}.battle-retreat-choice{width:calc(50% - 4px)}}
+
+#nuclear{width:min(760px,calc(100% - 24px))}
+.nuclear-property{display:flex;align-items:center;gap:12px;padding:10px;border:1px solid #967b4b;border-radius:10px;background:#3b3523}
+.nuclear-property img{width:78px;height:68px;object-fit:cover;border-radius:7px}
+.nuclear-comparison{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}
+.nuclear-comparison section{padding:10px;border:1px solid #52674c;border-radius:10px;background:#1a2a1e;min-width:0}
+.nuclear-comparison .battle-unit-group{margin-top:9px}
+@media(max-width:480px){.nuclear-comparison{grid-template-columns:1fr}}

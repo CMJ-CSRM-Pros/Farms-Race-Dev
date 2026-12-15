@@ -10,6 +10,8 @@ function loadBattle() {
     if (!elements.has(id)) elements.set(id, {
       addEventListener(type, handler) { handlers[`${id}:${type}`] = handler; },
       querySelector() { return {focus() {}}; },
+      showModal() { this.open = true; },
+      close() { this.open = false; },
     });
     return elements.get(id);
   };
@@ -19,6 +21,27 @@ function loadBattle() {
   runInNewContext(source.replace(/\npoll\(\);\s*$/, ''), context);
   return {context, handlers, run: code => runInNewContext(code, context)};
 }
+
+test('nuclear results show before and after with response choices', () => {
+  const {run} = loadBattle();
+  run(`state={me:1,game:{
+    players:[{species:'Cows'},{species:'Sheep',resources:{},nukes:0}],
+    event:{kind:'retaliate',idx:1,attacker:0,region:'1,0',targets:[]},
+    nuke_reports:[{id:7,attacker:0,victim:1,pocket:false,blocked:false,region:'1,0',
+      terrain:'Hills',resource:'Brick',before:{healthy:{1:2},injured:{1:1},humans:null},
+      after:{healthy:{},injured:{1:2},humans:null}}]
+  }}; syncNuclear()`);
+  const html = run('nuclearBody.innerHTML');
+  assert.match(html, /Before strike/);
+  assert.match(html, /After strike/);
+  assert.equal((html.match(/Sheep herd · healthy/g) || []).length, 2);
+  assert.equal((html.match(/Sheep herd · injured/g) || []).length, 3);
+  assert.match(html, /Choose retaliation/);
+  assert.match(html, /Accept strike · no retaliation/);
+  run(`state.game.nuke_reports[0].victim=0; syncNuclear(true)`);
+  assert.match(run('nuclearBody.innerHTML'), /Dismiss results/);
+  assert.doesNotMatch(run('nuclearBody.innerHTML'), /Choose retaliation/);
+});
 
 test('battle map includes only target and origins in board positions', () => {
   const {run} = loadBattle();
