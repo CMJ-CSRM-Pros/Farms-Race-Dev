@@ -23,7 +23,7 @@ class GameTests(unittest.TestCase):
         s=g.snapshot(0);self.assertIsNone(s['players'][1]['spies']);self.assertIsNone(s['players'][1]['resources']);self.assertEqual(next(r for r in s['regions'] if r['id']=='-1,0')['humans'],'?')
         self.assertEqual(g.snapshot(1)['players'][1]['spies'],['Pocket Nuke'])
     def test_player_trade_visibility_pause_and_atomic_exchange(self):
-        g=self.g;g.players[1].resources['Wheat']=2;g.players[2].resources['Wood']=3;status=g.status;log_count=len(g.turn_log)
+        g=self.g;g.player_trading=True;g.players[1].resources['Wheat']=2;g.players[2].resources['Wood']=3;status=g.status;log_count=len(g.turn_log)
         g.action(1,'player_trade_offer',{'target':2,'give':{'Wheat':2},'receive':{'Wood':3}})
         self.assertTrue(g.snapshot(0)['trade_pending']);self.assertIsNone(g.snapshot(0)['trade_offer'])
         self.assertFalse(g.snapshot(3)['trade_pending'])
@@ -39,31 +39,92 @@ class GameTests(unittest.TestCase):
         self.assertIsNone(g.trade_offer)
         self.assertEqual(g.players[1].resources['Wood'],3)
         self.assertEqual(g.players[2].resources['Wheat'],2)
-    def test_public_trade_counter_is_visible_but_only_original_offeror_can_accept(self):
-        g=self.g;g.players[1].resources['Wheat']=1;g.players[2].resources.update(Brick=2,Wood=1)
+    def test_public_trade_supports_multiple_private_counters(self):
+        g=self.g;g.player_trading=True;g.players[1].resources['Wheat']=1;g.players[2].resources.update(Brick=2,Wood=1);g.players[3].resources['Wood']=1
         g.action(1,'player_trade_offer',{'target':None,'give':{'Wheat':1},'receive':{'Wood':1}})
         self.assertTrue(g.snapshot(3)['trade_offer']['broadcast'])
         g.action(2,'player_trade_counter',{'give':{'Brick':2},'receive':{'Wheat':1}})
-        self.assertEqual(g.snapshot(3)['trade_offer']['target'],1)
-        self.assertFalse(g.snapshot(3)['trade_offer']['can_respond'])
+        g.action(3,'player_trade_counter',{'give':{'Wood':1},'receive':{'Wheat':1}})
+        offers=g.snapshot(1)['trade_offers']
+        self.assertEqual(len(offers),3)
+        self.assertTrue(g.snapshot(3)['trade_offer']['can_respond'])
+        self.assertEqual(len(g.snapshot(2)['trade_offers']),2)
+        counter=next(x for x in offers if x['proposer']==2)
         with self.assertRaisesRegex(ValueError,'not eligible'):
-            g.action(3,'player_trade_accept',{})
-        g.action(1,'player_trade_accept',{})
+            g.action(3,'player_trade_accept',{'offer_id':counter['id']})
+        g.action(1,'player_trade_accept',{'offer_id':counter['id']})
         self.assertEqual(g.players[1].resources['Brick'],2)
         self.assertEqual(g.players[2].resources['Wheat'],1)
+        self.assertIsNone(g.trade_offer)
+        self.assertFalse(g.trade_counters)
     def test_player_trade_validates_resource_bundles_and_rejects_ai(self):
-        g=self.g;g.players[1].resources['Wheat']=1;g.players[2].resources['Wood']=1
+        g=self.g;g.player_trading=True;g.players[1].resources['Wheat']=1;g.players[2].resources['Wood']=1
         with self.assertRaisesRegex(ValueError,'valid resource'):
             g.action(1,'player_trade_offer',{'target':2,'give':{'Invalid':1},'receive':{'Wood':1}})
         g.players[2].is_ai_slot=True
-        with self.assertRaisesRegex(ValueError,'outside the active turn'):
+        with self.assertRaisesRegex(ValueError,'AI factions'):
             g.action(2,'player_trade_offer',{'target':1,'give':{'Wood':1},'receive':{'Wheat':1}})
     def test_player_trade_stops_ai_turn_progression(self):
-        g=self.g;g.players[0].is_ai_slot=True;g.players[1].resources['Wheat']=1;g.players[2].resources['Wood']=1
+        g=self.g;g.player_trading=True;g.players[0].is_ai_slot=True;g.players[1].resources['Wheat']=1;g.players[2].resources['Wood']=1
         g.action(1,'player_trade_offer',{'target':2,'give':{'Wheat':1},'receive':{'Wood':1}})
         phase=g.phase;herds=g.total_herds(0)
         g.ai_step()
         self.assertEqual(g.phase,phase);self.assertEqual(g.total_herds(0),herds)
+    def test_public_declines_are_individual_and_close_when_exhausted(self):
+        g=self.g;g.player_trading=True;g.players[1].resources['Wheat']=1;g.players[3].resources['Wood']=1
+        g.action(1,'player_trade_offer',{'target':None,'give':{'Wheat':1},'receive':{'Wood':1}})
+        g.action(2,'player_trade_reject',{})
+        self.assertTrue(g.snapshot(2)['trade_offer']['declined'])
+        self.assertFalse(g.snapshot(2)['trade_offer']['can_respond'])
+        self.assertTrue(g.snapshot(3)['trade_offer']['can_respond'])
+        g.action(3,'player_trade_accept',{})
+        self.assertEqual(g.players[3].resources['Wheat'],1)
+        self.assertIsNone(g.trade_offer)
+        g.action(1,'player_trade_offer',{'target':None,'give':{'Wood':1},'receive':{'Wheat':1}})
+        g.action(2,'player_trade_reject',{});g.action(3,'player_trade_reject',{})
+        self.assertIsNone(g.trade_offer)
+    def test_trading_disabled_by_default_and_ai_responses_depend_on_difficulty(self):
+        g=self.g;g.players[1].resources['Wheat']=1;g.players[2].resources.update(Wheat=3,Wood=1);g.players[2].is_ai_slot=True
+        offer={'target':2,'give':{'Wheat':1},'receive':{'Wood':1}}
+        with self.assertRaisesRegex(ValueError,'disabled'):g.action(1,'player_trade_offer',offer)
+        g.player_trading=True;g.ai_difficulty='easy';g.action(1,'player_trade_offer',offer);g.ai_step()
+        self.assertEqual(g.players[2].resources['Wheat'],4)
+        g.players[1].resources.update(Wheat=1,Wood=0);g.players[2].resources.update(Wheat=3,Wood=1)
+        g.ai_difficulty='hard';g.action(1,'player_trade_offer',offer);g.ai_step()
+        self.assertEqual(g.players[2].resources['Wood'],1)
+        self.assertIsNone(g.trade_offer)
+    def test_ai_counter_does_not_close_or_repeat_public_offer(self):
+        g=self.g;g.player_trading=True;g.ai_difficulty='easy';g.players[1].resources['Wheat']=2;g.players[2].resources['Wood']=3;g.players[2].is_ai_slot=True
+        g.action(1,'player_trade_offer',{'target':None,'give':{'Wheat':2},'receive':{'Wood':3}})
+        g.ai_step()
+        self.assertTrue(g.trade_offer['broadcast'])
+        self.assertEqual(len(g.trade_counters),1)
+        self.assertFalse(g.trade_can_respond(2,g.trade_offer))
+        self.assertFalse(g.trade_ai_pending())
+        counter=g.snapshot(1)['trade_offers'][1]
+        g.action(1,'player_trade_accept',{'offer_id':counter['id']})
+        self.assertIsNone(g.trade_offer)
+    def test_ai_initiates_off_turn_once(self):
+        g=self.g;g.player_trading=True;g.players[1].is_ai_slot=True;g.players[1].resources['Wheat']=3;g.players[2].resources['Wood']=2
+        g.ai_step()
+        offer=g.trade_offer
+        self.assertEqual(offer['proposer'],1)
+        self.assertNotEqual(offer['target'],g.current_player_index)
+        target=offer['target']
+        self.assertFalse(g.players[target].is_ai_slot)
+        g.action(target,'player_trade_reject',{})
+        self.assertFalse(g.trade_ai_pending())
+    def test_ai_can_accept_a_counteroffer_to_its_own_trade(self):
+        g=self.g;g.player_trading=True;g.players[1].is_ai_slot=True;g.players[1].resources['Wheat']=3;g.players[2].resources['Wood']=1
+        with patch('engine.random.choice',return_value=2):g.ai_step()
+        offer=g.trade_offer
+        self.assertEqual((offer['give'],offer['receive']),({'Wheat':1},{'Wood':1}))
+        g.action(2,'player_trade_counter',{'give':{'Wood':1},'receive':{'Wheat':1}})
+        self.assertTrue(g.trade_ai_pending())
+        g.ai_step()
+        self.assertIsNone(g.trade_offer)
+        self.assertEqual(g.players[1].resources['Wood'],1)
+        self.assertEqual(g.players[2].resources['Wheat'],1)
     def test_spectator_battle_report_is_read_only_and_shows_human_casualties(self):
         g=self.g;self.c.human_token=2;self.c.add_herds(0,1);g.begin_battle(0,self.c,None,self.a)
         with patch.object(g,'roll_combat_dice',side_effect=[(['Hit'],1),(['Blank','Blank'],0)]):g.combat_exchange(0,self.c,None,self.a)

@@ -190,9 +190,11 @@ Be the first faction to reach **10 victory points (VP)**. The four factions are 
 
 ### Lobby and map generation
 
-Join the room, claim an available animal faction, and wait for the host. Default rules use the default map shape, fixed faction turn order, one mutation per faction, active battle timeouts, and Normal AI. The host can enable **Advanced game setup** to change the map, turn order, battle response timing, mutations, and AI difficulty. Disabling it resets these options and generates a new default-shape map. Every board has 25 hex regions, five of each resource type. All connected players see the selected preview, and the exact selected terrain arrangement is used in the match. Hidden defenders and mutations are assigned separately.
+Join the room, claim an available animal faction, and wait for the host. Default rules use the default map shape, fixed faction turn order, one mutation per faction, active battle timeouts, Normal AI, and no player-to-player trading. The host can enable **Advanced game setup** to change the map, turn order, battle response timing, mutations, AI difficulty, and player trading. Disabling it resets these options and generates a new default-shape map. Every board has 25 hex regions, five of each resource type. All connected players see the selected preview, and the exact selected terrain arrangement is used in the match. Hidden defenders and mutations are assigned separately.
 
 AI difficulty applies to all AI factions, including takeovers. Normal preserves the existing tactical scoring; Easy chooses randomly among available moves and attacks; Hard commits larger forces and avoids attacks against stronger estimated defenses. These levels change tactical decisions, not dice or resources.
+
+When enabled, off-turn factions may offer arbitrary positive resource bundles to another off-turn faction or publicly. Public recipients can decline individually or make private counteroffers without closing the original offer; accepting any offer closes the negotiation. Pending offers pause turn progression, but the active player can still trade with the supply. AI factions initiate and respond to trades, evaluating resources and strategic needs according to difficulty.
 
 ### Starting corner draft
 
@@ -512,7 +514,7 @@ All JSON POST actions require the appropriate session and server-side validation
 | POST | `/api/join` | Join or recover session |
 | POST | `/api/claim` | Choose or release a faction |
 | POST | `/api/randomize_map` | Host-only map generation before setup |
-| POST | `/api/advanced_settings`, `/api/ai_difficulty` | Host-only advanced setup and AI difficulty |
+| POST | `/api/advanced_settings`, `/api/ai_difficulty`, `/api/player_trading` | Host-only advanced setup, AI difficulty, and player trading |
 | POST | `/api/redesign_map`, `/api/turn_order`, `/api/battle_wait`, `/api/mutation_settings` | Host-only advanced match settings |
 | POST | `/api/start` | Host-only match setup |
 | POST | `/api/reset` | Host-only return to lobby |

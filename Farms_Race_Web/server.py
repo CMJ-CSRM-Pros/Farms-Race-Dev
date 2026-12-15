@@ -23,9 +23,9 @@ def publish_invite(url):
 class Room:
     def __init__(self):
         self.lock=threading.RLock(); self.sessions={}; self.host=None; self.game=None; self.rev=0; self.host_code=secrets.token_urlsafe(18); self.instance=secrets.token_hex(8); self.urls=[]; self.adapters=[]; self.bind="0.0.0.0"; self.port=8080; self.started=time.time(); self.gate=None; self.mode="lan"; self.public_url=None; self.secure=False
-        self.advanced_enabled=False; self.ai_difficulty="normal"; self.turn_order_mode="default"; self.battle_wait_mode="active"; self.mutation_enabled=False; self.mutation_count=2; self.allow_duplicate_mutations=False; self.double_mutation_switch=False; self.map_shape_index=0; _,self.map_coordinates,_=Game.map_shape_data(self.map_shape_index); self.terrain=Game.random_terrain(); self.map_revision=1; self.tunnel_status="idle"; self.pages_enabled=True
+        self.advanced_enabled=False; self.ai_difficulty="normal"; self.player_trading=False; self.turn_order_mode="default"; self.battle_wait_mode="active"; self.mutation_enabled=False; self.mutation_count=2; self.allow_duplicate_mutations=False; self.double_mutation_switch=False; self.map_shape_index=0; _,self.map_coordinates,_=Game.map_shape_data(self.map_shape_index); self.terrain=Game.random_terrain(); self.map_revision=1; self.tunnel_status="idle"; self.pages_enabled=True
     def disable_advanced(self):
-        self.advanced_enabled=False; self.ai_difficulty="normal"; self.turn_order_mode="default"; self.battle_wait_mode="active"
+        self.advanced_enabled=False; self.ai_difficulty="normal"; self.player_trading=False; self.turn_order_mode="default"; self.battle_wait_mode="active"
         self.mutation_enabled=False; self.mutation_count=2; self.allow_duplicate_mutations=False; self.double_mutation_switch=False
         self.map_shape_index=0; _,self.map_coordinates,_=Game.map_shape_data(0); self.terrain=Game.random_terrain(); self.map_revision+=1
     def redesign_map(self):
@@ -76,6 +76,7 @@ class Room:
             if not self.game:
                 state['advanced_enabled']=self.advanced_enabled
                 state['ai_difficulty']=self.ai_difficulty
+                state['player_trading']=self.player_trading
                 state['turn_order_mode']=self.turn_order_mode
                 state['battle_wait_mode']=self.battle_wait_mode
                 state['mutation_enabled']=self.mutation_enabled
@@ -95,7 +96,8 @@ class Room:
             with self.lock:
                 normal_ai=self.game and self.game.trade_offer is None and (self.game.players[self.game.events[-1]['idx']].is_ai_slot if self.game.events else self.game.current_player.is_ai_slot)
                 battle_auto=self.game and self.game.trade_offer is None and (self.game.battle_ai_pending() or self.game.battle_timeout_due())
-                if self.game and self.game.setup is None and self.game.round_roll is None and not self.game.game_over and (self.mode!="tunnel" or self.tunnel_status=="online") and (normal_ai or battle_auto):
+                trade_auto=self.game and self.game.trade_ai_pending()
+                if self.game and self.game.setup is None and self.game.round_roll is None and not self.game.game_over and (self.mode!="tunnel" or self.tunnel_status=="online") and (normal_ai or battle_auto or trade_auto):
                     try: self.game.ai_step(); self.changed()
                     except Exception as e: print('AI error:',repr(e)); self.game.status='AI error; host can restart the match.'; self.changed(); return
 
@@ -236,6 +238,13 @@ class Handler(SimpleHTTPRequestHandler):
                     difficulty=data.get('difficulty')
                     if difficulty not in ('easy','normal','hard'): raise ValueError('Invalid AI difficulty.')
                     ROOM.ai_difficulty=difficulty; ROOM.changed()
+                elif path=='/api/player_trading':
+                    if token!=ROOM.host: raise ValueError('Only the host can set player trading.')
+                    if ROOM.game: raise ValueError('Player trading is locked after setup starts.')
+                    if not ROOM.advanced_enabled: raise ValueError('Enable advanced setup first.')
+                    enabled=data.get('enabled')
+                    if type(enabled) is not bool: raise ValueError('Invalid player trading setting.')
+                    ROOM.player_trading=enabled; ROOM.changed()
                 elif path in ('/api/redesign_map','/api/randomize_map'):
                     if token!=ROOM.host: raise ValueError('Only the host can change the map.')
                     if ROOM.game: raise ValueError('Map is locked during a match.')
@@ -273,7 +282,7 @@ class Handler(SimpleHTTPRequestHandler):
                     if ROOM.game: raise ValueError('Match already started.')
                     slots={p['species']:p['name'] for p in ROOM.sessions.values() if p['species']}
                     if not slots: raise ValueError('Claim at least one faction.')
-                    ROOM.game=Game(slots, terrain=ROOM.terrain, draft=True, turn_order_mode=ROOM.turn_order_mode, battle_wait_mode=ROOM.battle_wait_mode, map_shape_index=ROOM.map_shape_index, mutation_count=ROOM.mutation_count if ROOM.mutation_enabled else 1, allow_duplicate_mutations=ROOM.allow_duplicate_mutations if ROOM.mutation_enabled else False, double_mutation_switch=ROOM.double_mutation_switch, ai_difficulty=ROOM.ai_difficulty); ROOM.changed()
+                    ROOM.game=Game(slots, terrain=ROOM.terrain, draft=True, turn_order_mode=ROOM.turn_order_mode, battle_wait_mode=ROOM.battle_wait_mode, map_shape_index=ROOM.map_shape_index, mutation_count=ROOM.mutation_count if ROOM.mutation_enabled else 1, allow_duplicate_mutations=ROOM.allow_duplicate_mutations if ROOM.mutation_enabled else False, double_mutation_switch=ROOM.double_mutation_switch, ai_difficulty=ROOM.ai_difficulty, player_trading=ROOM.player_trading); ROOM.changed()
                 elif path=='/api/reset':
                     if token!=ROOM.host: raise ValueError('Only the host can reset.')
                     ROOM.game=None; ROOM.changed()
