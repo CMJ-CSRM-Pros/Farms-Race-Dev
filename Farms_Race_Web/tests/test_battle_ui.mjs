@@ -22,6 +22,26 @@ function loadBattle() {
   return {context, handlers, run: code => runInNewContext(code, context)};
 }
 
+test('victory target selector offers 10 through 20 and reflects host setting', () => {
+  const {run} = loadBattle();
+  run('state={host:true,target_vp:15}');
+  const html=run('victorySettings()');
+  assert.equal((html.match(/<option /g) || []).length,11);
+  for(let n=10;n<=20;n++) assert.match(html,new RegExp(`value="${n}"`));
+  assert.match(html,/value="15" selected/);
+  assert.doesNotMatch(html,/<select[^>]*disabled/);
+  run('state.host=false');
+  assert.match(run('victorySettings()'),/<select[^>]*disabled/);
+});
+
+test('faction progress reflects the configured victory target', () => {
+  const {run} = loadBattle();
+  run(`state={me:0}; var player={species:'Cows',name:'Host',vp:10}; var game={target_vp:20,turn_order:[0],current:0}`);
+  assert.match(run('playerCard(player,0,game,0)'),/width:50%/);
+  run('game.target_vp=10');
+  assert.match(run('playerCard(player,0,game,0)'),/width:100%/);
+});
+
 test('nuclear results show before and after with response choices', () => {
   const {run} = loadBattle();
   run(`state={me:1,game:{

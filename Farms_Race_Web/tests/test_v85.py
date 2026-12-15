@@ -114,6 +114,24 @@ class LobbyTests(unittest.TestCase):
         self.req('claim',{'species':'Cows'},hc)
         self.req('start',{},hc)
         self.assertEqual(self.room.game.ai_difficulty,'hard')
+    def test_victory_target_host_validation_reset_and_match(self):
+        host,hc=self.join('Host',host_code=self.room.host_code);guest,gc=self.join('Guest')
+        self.assertEqual(host['target_vp'],10)
+        with self.assertRaises(urllib.error.HTTPError): self.req('victory_target',{'target_vp':20},hc)
+        self.req('advanced_settings',{'enabled':True},hc)
+        with self.assertRaises(urllib.error.HTTPError): self.req('victory_target',{'target_vp':20},gc)
+        for invalid in (9,21,10.0,True,'15',None):
+            with self.subTest(invalid=invalid), self.assertRaises(urllib.error.HTTPError):
+                self.req('victory_target',{'target_vp':invalid},hc)
+        self.assertEqual(self.req('victory_target',{'target_vp':20},hc)[0]['target_vp'],20)
+        self.assertEqual(self.req('state',cookie=gc)[0]['target_vp'],20)
+        self.assertEqual(self.req('advanced_settings',{'enabled':False},hc)[0]['target_vp'],10)
+        self.req('advanced_settings',{'enabled':True},hc)
+        self.req('victory_target',{'target_vp':15},hc)
+        self.req('claim',{'species':'Cows'},hc)
+        started,_=self.req('start',{},hc)
+        self.assertEqual(started['game']['target_vp'],15)
+        with self.assertRaises(urllib.error.HTTPError): self.req('victory_target',{'target_vp':10},hc)
     def test_player_trading_setting_is_host_only_and_locked(self):
         host,hc=self.join('Host',host_code=self.room.host_code);guest,gc=self.join('Guest')
         self.assertFalse(host['player_trading'])

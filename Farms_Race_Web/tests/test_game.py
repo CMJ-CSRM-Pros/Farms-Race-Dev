@@ -18,6 +18,29 @@ class GameTests(unittest.TestCase):
     def prepare(self,mut='Blue-Blooded'):
         self.g.players[0].mutation=mut;self.g.action(0,'prepare',{})
     def give(self,i,card): self.g.players[i].spy_cards.append(card)
+    def test_victory_target_threshold_and_validation(self):
+        for target in (10,11,15,20):
+            with self.subTest(target=target):
+                g=Game({'Cows':'Host'},target_vp=target)
+                self.assertEqual(g.snapshot(0)['target_vp'],target)
+                self.assertIn(f'First to {target} VP wins.',g.turn_log[0])
+                player=g.players[0]
+                player.vp_tokens=target-1-g.visible_vp(0)
+                self.assertFalse(g.check_winner())
+                player.vp_tokens+=1
+                self.assertTrue(g.check_winner())
+                self.assertEqual(g.winner,0)
+        for invalid in (9,21,10.0,True,'15',None):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                Game({'Cows':'Host'},target_vp=invalid)
+    def test_ai_vp_card_uses_custom_victory_target(self):
+        g=self.g;g.target_vp=15;g.phase='Actions';g.players[0].spy_cards=['1 VP'];g.players[0].vp_tokens=8
+        with patch.object(g,'exchange_spy',return_value=False), patch.object(g,'play_spy_card') as play, patch('engine.random.random',return_value=0.9):
+            g.ai_take_action(0)
+            play.assert_not_called()
+            g.players[0].vp_tokens=13
+            g.ai_take_action(0)
+            play.assert_called_once_with('1 VP',0)
     def test_private_state(self):
         g=self.g;self.g.players[1].spy_cards=['Pocket Nuke'];g.players[1].resources['Wood']=3;self.d.human_token=2
         s=g.snapshot(0);self.assertIsNone(s['players'][1]['spies']);self.assertIsNone(s['players'][1]['resources']);self.assertEqual(next(r for r in s['regions'] if r['id']=='-1,0')['humans'],'?')
@@ -290,32 +313,84 @@ class GameTests(unittest.TestCase):
         self.assertEqual(self.c.total_herds(0),1)
         self.assertEqual(self.d.total_herds(0),1)
         self.assertIn('3 herds recruited',g.status)
-    def test_preparation_clears_turmoil_from_controlled_and_uncontrolled_regions(self):
+    def test_turn_start_scores_controlled_turmoil_only(self):
         g=self.g
         self.a.turmoil=True;self.b.turmoil=True;self.c.turmoil=True
-        cleared=g.perform_preparation(0)
-        self.assertEqual(cleared,['0,0','0,1'])
+        g.begin_player_turn()
+        self.assertEqual(g.players[0].vp_tokens,1)
         self.assertFalse(self.a.turmoil)
         self.assertTrue(self.b.turmoil)
-        self.assertFalse(self.c.turmoil)
-    def test_prepare_action_explains_turmoil_removal(self):
-        g=self.g;self.a.turmoil=True
-        g.action(0,'prepare',{})
-        self.assertIn('Turmoil cleared from 0,0',g.status)
-        self.assertIn('conquest VP again',g.status)
-    def test_post_nuke_conquest_awards_vp_and_places_turmoil(self):
+        self.assertTrue(self.c.turmoil)
+        self.assertIn('earned 1 conquest VP',g.turn_log[-1])
+        g.perform_preparation(0)
+        self.assertEqual(g.players[0].vp_tokens,1)
+        self.assertTrue(self.c.turmoil)
+    def test_post_nuke_conquest_places_turmoil_without_immediate_vp(self):
         g=self.g;self.prepare()
         self.b.healthy_herds={};self.b.injured_herds={};self.b.barn_owner=None;self.b.armory_owner=None
         g.action(0,'move',{'source':'0,0','target':'1,0','count':1})
-        self.assertEqual(g.players[0].vp_tokens,1)
+        self.assertEqual(g.players[0].vp_tokens,0)
         self.assertTrue(self.b.turmoil)
-        self.assertIn('gained 1 conquest VP',g.status)
-    def test_post_nuke_conquest_in_turmoil_awards_no_vp(self):
+        self.assertIn('1 VP awaits',g.status)
+    def test_post_nuke_conquest_preserves_pending_turmoil(self):
         g=self.g;self.prepare()
         self.b.healthy_herds={};self.b.injured_herds={};self.b.barn_owner=None;self.b.armory_owner=None;self.b.turmoil=True
         g.action(0,'move',{'source':'0,0','target':'1,0','count':1})
         self.assertEqual(g.players[0].vp_tokens,0)
-        self.assertIn('no conquest VP because the region was already in Turmoil',g.status)
+        self.assertIn('Turmoil already present',g.status)
+        self.assertTrue(self.b.turmoil)
+    def test_battle_conquest_wins_only_at_next_turn_start(self):
+        for target in (10,20):
+            with self.subTest(target=target):
+                self.setUp()
+                g=self.g
+                g.target_vp=target;g.players[0].vp_tokens=target-2
+                self.prepare()
+                self.b.healthy_herds={};self.b.injured_herds={1:1}
+                with patch.object(g,'roll_combat_dice',side_effect=[(['Hit'],1),(['Blank'],0)]):
+                    g.action(0,'start_battle',{'target':'1,0','forces':[{'source':'0,0','count':1}]})
+                g.action(1,'react',{'allocation':'0'})
+                g.action(0,'battle_close',{})
+                self.assertEqual(g.players[0].vp_tokens,target-2)
+                self.assertTrue(self.b.turmoil)
+                self.assertFalse(g.game_over)
+                for _ in range(4): g.advance_turn()
+                self.assertEqual(g.players[0].vp_tokens,target-1)
+                self.assertFalse(self.b.turmoil)
+                self.assertTrue(g.game_over)
+                self.assertEqual(g.winner,0)
+    def test_recaptured_turmoil_scores_for_current_controller(self):
+        g=self.g;self.c.add_herds(1,1);self.prepare()
+        self.b.healthy_herds={};self.b.barn_owner=1
+        g.action(0,'move',{'source':'0,0','target':'1,0','count':1})
+        g.advance_turn()
+        self.assertEqual(g.current_player_index,1)
+        self.assertEqual(g.players[1].vp_tokens,0)
+        g.action(1,'prepare',{})
+        self.b.healthy_herds={};self.b.injured_herds={0:1}
+        with patch.object(g,'roll_combat_dice',side_effect=[(['Hit'],1),(['Blank'],0)]):
+            g.action(1,'start_battle',{'target':'1,0','forces':[{'source':'0,1','count':1}]})
+        g.action(0,'react',{'allocation':'0'})
+        g.action(1,'battle_close',{})
+        for _ in range(3): g.advance_turn()
+        self.assertEqual(g.players[0].vp_tokens,0)
+        self.assertTrue(self.b.turmoil)
+        g.advance_turn()
+        self.assertEqual(g.players[1].vp_tokens,1)
+        self.assertFalse(self.b.turmoil)
+    def test_round_initiative_scores_when_next_turn_actually_starts(self):
+        g=self.g;g.turn_order_mode='each_round';g.current_player_index=3
+        self.b.turmoil=True;g.players[1].vp_tokens=8
+        g.advance_turn()
+        self.assertIsNotNone(g.round_roll)
+        self.assertEqual(g.players[1].vp_tokens,8)
+        with patch('engine.random.randint',side_effect=[3,1,4,5]):
+            for idx in range(4): g.action(idx,'round_roll',{})
+        self.assertEqual(g.current_player_index,1)
+        self.assertEqual(g.players[1].vp_tokens,9)
+        self.assertFalse(self.b.turmoil)
+        self.assertTrue(g.game_over)
+        self.assertEqual(g.winner,1)
     def test_nukiest_vp_award_tracks_the_leader_without_stale_ties(self):
         g=self.g;self.prepare('Deranged');p=g.players[0];p.resources['Wheat']=4
         g.action(0,'build_nuke',{'payment':{'Wheat':4}})
@@ -396,7 +471,7 @@ class GameTests(unittest.TestCase):
         self.assertEqual(self.b.total_herds(0),1)
         self.assertEqual(self.b.controlling_player(),0)
         self.assertIsNone(self.b.barn_owner)
-        self.assertEqual(g.players[0].vp_tokens,1)
+        self.assertEqual(g.players[0].vp_tokens,0)
         self.assertTrue(self.b.turmoil)
     def test_staged_capture_from_multiple_sources_raze_once_and_award_once(self):
         g=self.g;self.prepare();self.b.healthy_herds={1:0};self.b.armory_owner=1;self.c.add_herds(0,1);g.ready[self.c]=[1,0]
@@ -405,7 +480,7 @@ class GameTests(unittest.TestCase):
         self.assertEqual(self.b.total_herds(0),2)
         self.assertEqual(self.b.controlling_player(),0)
         self.assertIsNone(self.b.armory_owner)
-        self.assertEqual(g.players[0].vp_tokens,1)
+        self.assertEqual(g.players[0].vp_tokens,0)
         self.assertTrue(self.b.turmoil)
     def test_multiple_mutation_effects_are_available_together(self):
         g=self.g;self.prepare();p=g.players[0];p.mutation=['Lucky','Hyper-Intelligent']
@@ -458,7 +533,7 @@ class GameTests(unittest.TestCase):
         self.b.healthy_herds={1:0};self.b.barn_owner=1;self.b.turmoil=True
         g.action(0,'move',{'source':'0,0','target':'1,0','count':1})
         self.assertEqual(g.players[0].vp_tokens,0)
-        self.assertIn('no conquest VP',g.status)
+        self.assertIn('Turmoil already present',g.status)
     def test_deranged_payments(self):
         self.prepare('Deranged');g=self.g;p=g.players[0];p.resources['Wheat']=7
         with self.assertRaises(ValueError):g.action(0,'buy_spy',{'payment':{'Wheat':2}})
@@ -565,7 +640,8 @@ class GameTests(unittest.TestCase):
         self.assertEqual((self.c.total_herds(1),other.total_herds(1)),(2,2))
         self.assertEqual(self.b.controlling_player(),0)
         self.assertIsNone(self.b.barn_owner)
-        self.assertEqual(g.players[0].vp_tokens,1)
+        self.assertEqual(g.players[0].vp_tokens,0)
+        self.assertTrue(self.b.turmoil)
     def test_attacker_retreat_takes_precedence_over_defender_retreat(self):
         g=self.g;self.prepare();self.c.add_herds(1,1);self.b.add_herds(0,1)
         g.begin_battle(0,self.b,1,self.a)
@@ -592,7 +668,8 @@ class GameTests(unittest.TestCase):
             self.assertEqual(g.players[0].vp_tokens,0)
             g.action(0,'battle_ready',{'choice':'continue'})
         self.assertIsNone(self.b.human_token)
-        self.assertEqual(g.players[0].vp_tokens,1)
+        self.assertEqual(g.players[0].vp_tokens,0)
+        self.assertTrue(self.b.turmoil)
         self.assertEqual(self.b.controlling_player(),0)
         g.action(0,'battle_close',{})
         report=g.snapshot(1)['battle']

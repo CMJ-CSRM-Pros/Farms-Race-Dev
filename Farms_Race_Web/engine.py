@@ -434,13 +434,6 @@ class Game:
         return barns + armories + player.vp_tokens + nukiest + spy_vp
 
     def perform_preparation(self, idx):
-        cleared_turmoil=[]
-        for region in self.regions:
-            controller=region.controlling_player()
-            if region.turmoil and controller in (idx,None):
-                region.turmoil=False
-                cleared_turmoil.append(f'{region.q},{region.r}')
-
         for region in self.regions:
             for building_owner in (region.barn_owner,region.armory_owner):
                 if building_owner==idx:
@@ -448,7 +441,11 @@ class Game:
 
         self.flying_open = self.players[idx].has_mutation("Flying")
         self.reset_ready(idx)
-        return cleared_turmoil
+
+    def mark_conquest(self, region):
+        already_pending=region.turmoil
+        region.turmoil=True
+        return ('Turmoil already present' if already_pending else 'Turmoil placed')+'; 1 VP awaits the controller at the start of their turn.'
 
     def reset_ready(self, idx):
         self.ready={r:[r.healthy_herds.get(idx,0),r.injured_herds.get(idx,0)] for r in self.regions}
@@ -499,14 +496,11 @@ class Game:
         target.add_herds(idx,moving_h); target.add_herds(idx,moving_n,False); target.cleanup()
         undefended_enemy=enemy and target.total_herds(owner)==0 and target.human_token is None
         if undefended_enemy:
-            awarded_vp=not target.turmoil
-            if awarded_vp: self.players[idx].vp_tokens+=1
             if target.barn_owner==owner: target.barn_owner=None
             if target.armory_owner==owner: target.armory_owner=None
-            target.turmoil=True; target.attacked_this_turn=True
+            reward=self.mark_conquest(target); target.attacked_this_turn=True
             self.turn_attacked_regions.add(target)
-            reward='gained 1 conquest VP; Turmoil placed.' if awarded_vp else 'gained no conquest VP because the region was already in Turmoil.'
-            self.last_roll_text=f'{self.players[idx].species} conquered an undefended property and {reward}'
+            self.last_roll_text=f'{self.players[idx].species} conquered an undefended property. {reward}'
             self.add_log(self.last_roll_text)
         elif enemy or (owner is None and target.human_token and not self.players[idx].has_mutation('Adorable')):
             self.resolve_combat(idx,target,owner,source,[(source,moving_h,moving_n)]); self.turn_attacked_regions.add(target); target.attacked_this_turn=True
@@ -515,11 +509,8 @@ class Game:
         else: self.last_roll_text=f'{self.players[idx].species} moved {count} herd(s).'
         # Conquest after a nuke can occur without a combat.
         if target.controlling_player()==idx and not enemy and self.turn_start_owners.get(target) not in (None,idx):
-            awarded_vp=not target.turmoil
-            if awarded_vp: self.players[idx].vp_tokens+=1
-            target.turmoil=True
-            reward='gained 1 conquest VP and placed Turmoil.' if awarded_vp else 'gained no conquest VP because the region was already in Turmoil.'
-            self.last_roll_text=f'{self.players[idx].species} conquered a region cleared by Nukes; {reward}'
+            reward=self.mark_conquest(target)
+            self.last_roll_text=f'{self.players[idx].species} conquered a region cleared by Nukes. {reward}'
             self.add_log(self.last_roll_text)
         return True
 
@@ -687,12 +678,7 @@ class Game:
             if conquered is not None:
                 if region.barn_owner==conquered: region.barn_owner=None
                 if region.armory_owner==conquered: region.armory_owner=None
-                if region.turmoil:
-                    lines.append('The region was already in Turmoil; no conquest VP was awarded.')
-                else:
-                    self.players[a].vp_tokens+=1
-                    region.turmoil=True
-                    lines.append('Conquest: +1 VP token; Turmoil placed.')
+                lines.append('Conquest: '+self.mark_conquest(region))
             else:
                 lines.append('No conquest VP or Turmoil marker for taking a region from humans.')
             outcome='victory'; self.finish_battle(region)
@@ -781,10 +767,7 @@ class Game:
                 region=context['region']
                 if region.barn_owner==defender: region.barn_owner=None
                 if region.armory_owner==defender: region.armory_owner=None
-                if not region.turmoil:
-                    self.players[attacker].vp_tokens+=1; region.turmoil=True
-                    note='Defender retreated. Conquest: +1 VP token; Turmoil placed.'
-                else: note='Defender retreated. No conquest VP: region already in Turmoil.'
+                note='Defender retreated. '+self.mark_conquest(region)
                 outcome='victory'
             else:
                 note='Attacker retreated to adjacent properties.'; outcome='retreated'
@@ -1092,7 +1075,7 @@ class Game:
 
         # Play VP spy if it helps or random.
         vp_spies = [c for c in p.spy_cards if c.endswith("VP")]
-        if self.phase in ("Actions", "Discard") and vp_spies and (self.visible_vp(idx) + 1 >= TARGET_VP or random.random() < 0.25):
+        if self.phase in ("Actions", "Discard") and vp_spies and (self.visible_vp(idx) + 1 >= self.target_vp or random.random() < 0.25):
             self.play_spy_card(vp_spies[0], idx)
             return f"played {vp_spies[0]}"
 
@@ -1270,17 +1253,18 @@ class Game:
             raise ValueError("Invalid map shape.")
         return MAP_SHAPES[shape_index]
 
-    def __init__(self, slots, terrain=None, draft=False, turn_order_mode="default", battle_wait_mode="active", map_shape_index=0, mutation_count=1, allow_duplicate_mutations=False, double_mutation_switch=False, ai_difficulty="normal", player_trading=False):
+    def __init__(self, slots, terrain=None, draft=False, turn_order_mode="default", battle_wait_mode="active", map_shape_index=0, mutation_count=1, allow_duplicate_mutations=False, double_mutation_switch=False, ai_difficulty="normal", player_trading=False, target_vp=TARGET_VP):
         if turn_order_mode not in TURN_ORDER_MODES: raise ValueError("Invalid turn order mode.")
         if battle_wait_mode not in BATTLE_WAIT_MODES: raise ValueError("Invalid battle response mode.")
         if ai_difficulty not in ('easy','normal','hard'): raise ValueError("Invalid AI difficulty.")
         if type(player_trading) is not bool: raise ValueError("Invalid player trading setting.")
+        if type(target_vp) is not int or not TARGET_VP <= target_vp <= 20: raise ValueError("Invalid victory point target.")
         if not draft and turn_order_mode != "default": raise ValueError("Dice-based turn order requires pre-game setup.")
         if type(mutation_count) is not int or not 1 <= mutation_count <= 4 or (not allow_duplicate_mutations and mutation_count * 4 > len(MUTATIONS)):
             raise ValueError("Invalid mutation distribution.")
         if type(allow_duplicate_mutations) is not bool or type(double_mutation_switch) is not bool:
             raise ValueError("Invalid mutation settings.")
-        self.ai_difficulty=ai_difficulty; self.player_trading=player_trading; self.map_shape_index=map_shape_index
+        self.ai_difficulty=ai_difficulty; self.player_trading=player_trading; self.target_vp=target_vp; self.map_shape_index=map_shape_index
         _,self.map_coordinates,self.map_starting_coordinates=self.map_shape_data(map_shape_index)
         self.turn_order_mode=turn_order_mode; self.battle_wait_mode=battle_wait_mode; self.turn_order=list(range(4)); self.turn_order_rolls=None; self.round_roll=None
         self.mutation_count=mutation_count; self.allow_duplicate_mutations=allow_duplicate_mutations; self.double_mutation_switch=double_mutation_switch; self.mutations_assigned=False
@@ -1332,13 +1316,28 @@ class Game:
             for _ in range(max(0,self.turn_order.index(i)-1)): self.players[i].gain(random.choice(RESOURCE_TYPES))
         self.turn_start_owners={r:r.controlling_player() for r in self.regions}
         self.setup=None
-        self.add_log('The uprising begins. First to 10 VP wins.')
+        self.add_log(f'The uprising begins. First to {self.target_vp} VP wins.')
         self.begin_ordered_round()
 
     def begin_ordered_round(self):
         self.current_player_index=self.turn_order[0]
-        self.phase='Preparation'; self.pending_dice=None; self.status=f'{self.current_player.display_name}: preparation.'
         self.add_log(f'Round {self.turn_number} turn order: '+ ' → '.join(self.players[i].species for i in self.turn_order))
+        self.begin_player_turn()
+
+    def begin_player_turn(self):
+        idx=self.current_player_index
+        self.turn_start_owners={r:r.controlling_player() for r in self.regions}
+        self.phase='Preparation'; self.pending_dice=None; self.status=f'{self.current_player.display_name}: preparation.'
+        scored=[]
+        for region,owner in self.turn_start_owners.items():
+            if region.turmoil and owner==idx:
+                region.turmoil=False
+                self.players[idx].vp_tokens+=1
+                scored.append(f'{region.q},{region.r}')
+        if scored:
+            self.status+=f' Earned {len(scored)} conquest VP from Turmoil at {", ".join(scored)}.'
+            self.add_log(f'{self.current_player.display_name} earned {len(scored)} conquest VP from Turmoil at {", ".join(scored)}.')
+            self.check_winner()
 
     @staticmethod
     def new_order_roll():
@@ -1515,14 +1514,13 @@ class Game:
         self.update_nukiest()
         if not self.game_over and not self.events and self.battle_context is None:
             for i,p in enumerate(self.players):
-                if self.visible_vp(i)>=TARGET_VP:
+                if self.visible_vp(i)>=self.target_vp:
                     self.game_over=True; self.winner=i; self.status=f'{p.display_name} wins!'; self.add_log(self.status); break
         return self.game_over
 
     def advance_turn(self):
         if self.check_winner(): return
         self.current_player.fresh_spies.clear(); self.nuked_regions.clear(); self.flying_open=False; self.ready={}; self.blackmail=None; self.ai_trade_attempts.clear()
-        self.turn_start_owners={r:r.controlling_player() for r in self.regions}
         self.turn_attacked_regions.clear()
         for r in self.regions: r.attacked_this_turn=False
         pos=self.turn_order.index(self.current_player_index)
@@ -1534,7 +1532,7 @@ class Game:
             else: self.begin_ordered_round()
         else:
             self.current_player_index=self.turn_order[pos+1]
-            self.phase='Preparation'; self.pending_dice=None; self.status=f'{self.current_player.display_name}: preparation.'
+            self.begin_player_turn()
 
     def region(self,key):
         if not isinstance(key,str): raise ValueError('Choose a region.')
@@ -1672,14 +1670,11 @@ class Game:
             _,v=self.blackmail; self.play_spy_card('Blackmail',idx,victim=v); self.blackmail=None
         if self.phase=='Preparation':
             before=self.total_herds(idx); buildings=self.building_count(idx)
-            cleared=self.perform_preparation(idx); recruited=self.total_herds(idx)-before
+            self.perform_preparation(idx); recruited=self.total_herds(idx)-before
             recruited_text=f'{recruited} herd'+('' if recruited==1 else 's')
             self.phase='Actions'; self.status=f'{self.current_player.display_name} prepared: {recruited_text} recruited.'
             if recruited<buildings: self.status+=' Herd supply cap prevented additional recruitment.'
             self.add_log(f'{self.current_player.display_name} recruited {recruited_text} during Preparation.')
-            if cleared:
-                self.status+=f' Turmoil cleared from {", ".join(cleared)}; those regions can award conquest VP again.'
-                self.add_log(f'{self.current_player.display_name} cleared Turmoil from {", ".join(cleared)} during Preparation.')
         elif self.phase=='Actions':
             if self.flying_open:
                 own=self.controlled_by(idx)
@@ -1911,13 +1906,10 @@ class Game:
             self.blackmail=(idx,v); return
         if action=='prepare':
             before=self.total_herds(idx); buildings=self.building_count(idx)
-            cleared=self.perform_preparation(idx); recruited=self.total_herds(idx)-before
+            self.perform_preparation(idx); recruited=self.total_herds(idx)-before
             recruited_text=f'{recruited} herd'+('' if recruited==1 else 's')
             self.phase='Actions'; self.status=f'Preparation complete: {recruited_text} recruited. Choose an action.'
             if recruited<buildings: self.status+=' Herd supply cap prevented additional recruitment.'
-            if cleared:
-                self.status+=f' Turmoil cleared from {", ".join(cleared)}; those regions can award conquest VP again.'
-                self.add_log(f'{self.current_player.display_name} cleared Turmoil from {", ".join(cleared)} during Preparation.')
         elif action=='roll_resources':
             if p.has_mutation('Lucky'):
                 dice=data.get('choices'); require(isinstance(dice,list) and len(dice)==2 and all(x in RESOURCE_TYPES for x in dice),'Choose both Lucky resources.')
@@ -1965,11 +1957,8 @@ class Game:
             if undefended_building:
                 if target.barn_owner==owner: target.barn_owner=None
                 if target.armory_owner==owner: target.armory_owner=None
-                awarded_vp=not target.turmoil
-                if awarded_vp: p.vp_tokens+=1
-                target.turmoil=True
-                reward='gained 1 conquest VP; Turmoil placed.' if awarded_vp else 'gained no conquest VP because the region was already in Turmoil.'
-                self.status=f'{p.species} occupied an undefended property and {reward}'
+                reward=self.mark_conquest(target)
+                self.status=f'{p.species} occupied an undefended property. {reward}'
                 self.add_log(self.status)
             else:
                 origin=planned[0][0]
@@ -2069,4 +2058,4 @@ class Game:
                         and all(self.players[viewer].resources[r]>=n for r,n in offer['receive'].items())))
         trade_pending=self.trade_offer is not None and (bool(trade_offers) or viewer==self.current_player_index)
         trade_offer=trade_offers[0] if trade_offers else None
-        return dict(setup=self.setup_snapshot(),map_shape_index=self.map_shape_index,starting_coords=[f'{q},{r}' for q,r in self.starting_coords()],turn_order_mode=self.turn_order_mode,turn_order=self.turn_order[:],turn_order_rolls=self.turn_order_rolls,round_roll=self.round_roll_snapshot(),battle=battle,battle_flow=battle_flow,battle_wait_mode=self.battle_wait_mode,mutation_count=self.mutation_count,allow_duplicate_mutations=self.allow_duplicate_mutations,double_mutation_switch=self.double_mutation_switch,nuke_supply=self.nuke_supply(),nuke_reports=self.nuke_reports[viewer] if viewer is not None else [],event=event,blackmail=blackmail,player_trading=self.player_trading,trade_pending=trade_pending,trade_offer=trade_offer,trade_offers=trade_offers,flying=self.flying_open,players=players,regions=regions,turn=self.turn_number,current=self.current_player_index,phase=self.phase,over=self.game_over,winner=self.winner,nukiest=self.nukiest_owner,roll=self.last_roll_text,roll_notice=roll_notice,roll_game_id=self.roll_game_id,wild_benefits=wild_benefits,log=self.turn_log[-35:],status=self.status,deck_count=len(self.spy_deck),pending=self.pending_dice)
+        return dict(target_vp=self.target_vp,setup=self.setup_snapshot(),map_shape_index=self.map_shape_index,starting_coords=[f'{q},{r}' for q,r in self.starting_coords()],turn_order_mode=self.turn_order_mode,turn_order=self.turn_order[:],turn_order_rolls=self.turn_order_rolls,round_roll=self.round_roll_snapshot(),battle=battle,battle_flow=battle_flow,battle_wait_mode=self.battle_wait_mode,mutation_count=self.mutation_count,allow_duplicate_mutations=self.allow_duplicate_mutations,double_mutation_switch=self.double_mutation_switch,nuke_supply=self.nuke_supply(),nuke_reports=self.nuke_reports[viewer] if viewer is not None else [],event=event,blackmail=blackmail,player_trading=self.player_trading,trade_pending=trade_pending,trade_offer=trade_offer,trade_offers=trade_offers,flying=self.flying_open,players=players,regions=regions,turn=self.turn_number,current=self.current_player_index,phase=self.phase,over=self.game_over,winner=self.winner,nukiest=self.nukiest_owner,roll=self.last_roll_text,roll_notice=roll_notice,roll_game_id=self.roll_game_id,wild_benefits=wild_benefits,log=self.turn_log[-35:],status=self.status,deck_count=len(self.spy_deck),pending=self.pending_dice)
