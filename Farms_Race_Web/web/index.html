@@ -10,15 +10,16 @@
 <body>
   <header class="top">
     <div class="brand"><span class="brandmark">FR</span><div><b>FARMS RACE</b><small>THE ANIMAL UPRISING · WEB EDITION 9.0</small></div></div>
-    <div class="topright"><span id="connection" class="status">Connecting</span><button id="recovery" class="ghost" hidden>Reconnect code</button><button id="network" class="ghost">Network</button><button id="help" class="ghost">Field manual</button></div>
+    <div class="topright"><span id="connection" class="status">Connecting</span><button id="cloudSave" data-cmd="cloud-save" class="ghost" hidden>Save and stop</button><button id="cloudRetry" data-cmd="cloud-retry" class="danger" hidden>Retry saving</button><button id="recovery" class="ghost" hidden>Reconnect code</button><button id="network" class="ghost">Network</button><button id="help" class="ghost">Field manual</button></div>
   </header>
   <div id="reconnectNotice" class="reconnect-notice" hidden></div>
+  <div id="cloudError" class="reconnect-notice" role="alert" hidden></div>
   <main id="app"><div class="loading">Connecting to the farm...</div></main>
   <div id="toast" role="status"></div>
   <dialog id="modal"><div id="modalbody"></div></dialog>
   <dialog id="battlemodal" aria-label="Battle Round Results"><div id="battlebody"></div></dialog>
   <dialog id="rollnotice" aria-label="Resource roll results"><div id="rollnoticebody"></div></dialog>
   <dialog id="nuclear" aria-label="Nuclear strike"><div id="nuclearbody"></div></dialog>
-  <script src="/app.js?v=102" defer></script>
+  <script src="/app.js?v=103" defer></script>
 </body>
 </html>

@@ -1,0 +1,75 @@
+name: Test and deploy Azure game
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install online dependencies
+        run: python -m pip install -r Farms_Race_Web/requirements.txt
+      - name: Run Python tests
+        working-directory: Farms_Race_Web
+        run: python -m unittest discover -s tests -v
+      - name: Check browser code
+        working-directory: Farms_Race_Web
+        run: |
+          node --check web/app.js
+          node --test tests/test_battle_ui.mjs
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    concurrency:
+      group: azure-game-deployment
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check this is still the latest main
+        id: revision
+        run: |
+          git fetch --no-tags origin refs/heads/main
+          if [ "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "A newer main commit exists; its workflow will handle deployment." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: azure/login@v2
+        if: steps.revision.outputs.current == 'true'
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Package the game
+        if: steps.revision.outputs.current == 'true'
+        run: |
+          git archive --format=zip --output="$RUNNER_TEMP/farms-race.zip" HEAD:Farms_Race_Web \
+            checkpoint_store.py cloud_server.py engine.py game_checkpoint.py networking.py \
+            remote_host.py requirements.txt requirements-online.txt server.py web
+      - name: Deploy only if the app is running
+        if: steps.revision.outputs.current == 'true'
+        env:
+          RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME }}
+        run: |
+          python Farms_Race_Web/azure/deploy_if_running.py \
+            "$RESOURCE_GROUP" "$WEBAPP_NAME" "$RUNNER_TEMP/farms-race.zip" | tee -a "$GITHUB_STEP_SUMMARY"

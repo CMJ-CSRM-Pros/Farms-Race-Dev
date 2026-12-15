@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from http.cookies import SimpleCookie
 from engine import TURN_ORDER_MODES, BATTLE_WAIT_MODES, TARGET_VP, Game, SPECIES, RESOURCE_TYPES, REGION_TYPES, MAP_SHAPE_COUNT, SPY_CARD_LIBRARY, MUTATION_CARD_LIBRARY, BARN_COST, ARMORY_COST, SPY_COST, NUKE_COST
+from checkpoint_store import CheckpointError
 
 WEB=Path(__file__).resolve().parent/'web'
 VERSION="9.0"
@@ -57,6 +58,13 @@ class Room:
         self.map_revision+=1; self.changed()
     def changed(self): self.rev+=1
     def get(self,token): return self.sessions.get(token)
+    def player_index(self,species):
+        players=self.game.players if self.game else None
+        return next((i for i,p in enumerate(players) if p.species==species),None) if players else next((i for i,s in enumerate(SPECIES) if s[0]==species),None)
+    def validate_start(self,token): pass
+    def validate_request(self): pass
+    def game_factions(self): return None
+    def setup_changed(self): pass
     def claim(self,token,species):
         if self.game: raise ValueError('Match already started.')
         if species is not None and species not in [s[0] for s in SPECIES]: raise ValueError('Unknown faction.')
@@ -67,7 +75,7 @@ class Room:
         if self.gate and not session:
             return dict(instance=self.instance,rev=self.rev,joined=False,host=False,me=None,name="",slots=[],urls=[],game=None,password_required=True,mode=self.mode)
         species=session['species'] if session else None
-        idx=next((i for i,s in enumerate(SPECIES) if s[0]==species),None)
+        idx=self.player_index(species)
         state=dict(instance=self.instance,rev=self.rev,joined=bool(session),host=host,me=idx,name=session['name'] if session else '',slots=[dict(species=s,color=c,name=next((p['name'] for p in self.sessions.values() if p['species']==s),None),mine=species==s) for s,c,_ in SPECIES],urls=self.urls if host else [],game=self.game.snapshot(idx) if self.game else None)
         state.update(password_required=bool(self.gate),mode=self.mode,public_url=(PAGES_INVITE_URL if self.mode=='tunnel' and self.pages_enabled else self.public_url) if host else None)
         if session:
@@ -93,16 +101,22 @@ class Room:
                 state['map_shape_count']=MAP_SHAPE_COUNT
                 state['map_preview']=[dict(q=q,r=r,terrain=kind[0],resource=kind[1],start=starting_coords.index((q,r)) if (q,r) in starting_coords else None) for (q,r),kind in zip(self.map_coordinates,self.terrain)]
         return state
+    def tick_once(self):
+        with self.lock:
+            normal_ai=self.game and self.game.trade_offer is None and (self.game.players[self.game.events[-1]['idx']].is_ai_slot if self.game.events else self.game.current_player.is_ai_slot)
+            battle_auto=self.game and self.game.trade_offer is None and (self.game.battle_ai_pending() or self.game.battle_timeout_due())
+            trade_auto=self.game and self.game.trade_ai_pending()
+            if self.game and self.game.setup is None and self.game.round_roll is None and not self.game.game_over and (self.mode!="tunnel" or self.tunnel_status=="online") and (normal_ai or battle_auto or trade_auto):
+                self.game.ai_step(); self.changed()
     def tick(self):
         while True:
             time.sleep(.85)
-            with self.lock:
-                normal_ai=self.game and self.game.trade_offer is None and (self.game.players[self.game.events[-1]['idx']].is_ai_slot if self.game.events else self.game.current_player.is_ai_slot)
-                battle_auto=self.game and self.game.trade_offer is None and (self.game.battle_ai_pending() or self.game.battle_timeout_due())
-                trade_auto=self.game and self.game.trade_ai_pending()
-                if self.game and self.game.setup is None and self.game.round_roll is None and not self.game.game_over and (self.mode!="tunnel" or self.tunnel_status=="online") and (normal_ai or battle_auto or trade_auto):
-                    try: self.game.ai_step(); self.changed()
-                    except Exception as e: print('AI error:',repr(e)); self.game.status='AI error; host can restart the match.'; self.changed(); return
+            try: self.tick_once()
+            except Exception as e:
+                print('AI error:',repr(e))
+                with self.lock:
+                    self.game.status='AI error; host can restart the match.'; self.changed()
+                return
 
 ROOM=Room()
 class GameServer(ThreadingHTTPServer):
@@ -126,6 +140,8 @@ class GameServer(ThreadingHTTPServer):
         finally: self.capacity.release()
 
 class Handler(SimpleHTTPRequestHandler):
+    @property
+    def room(self): return ROOM
     def __init__(self,*a,**kw): super().__init__(*a,directory=str(WEB),**kw)
     def log_message(self,fmt,*args):
         if not self.path.startswith('/api/state'): super().log_message(fmt,*args)
@@ -146,23 +162,23 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception: return None
     def reply(self,data,status=200,token=None):
         raw=json.dumps(data,ensure_ascii=False).encode('utf-8'); self.send_response(status); self.send_header('Content-Type','application/json; charset=utf-8'); self.send_header('Cache-Control','no-store'); self.send_header('Content-Length',str(len(raw)))
-        if token: self.send_header('Set-Cookie',f'farms_session={token}; Path=/; HttpOnly; SameSite=Strict'+('; Secure' if ROOM.secure else ''))
+        if token: self.send_header('Set-Cookie',f'farms_session={token}; Path=/; HttpOnly; SameSite=Strict'+('; Secure' if self.room.secure else ''))
         self.end_headers(); self.wfile.write(raw)
     def do_GET(self):
         path=urlsplit(self.path).path
         if path=='/api/state':
-            with ROOM.lock:
-                session=ROOM.get(self.token())
+            with self.room.lock:
+                session=self.room.get(self.token())
                 if session: session.update(last_seen=time.time(), address=self.client_address[0])
-                self.reply(ROOM.state(self.token()))
+                self.reply(self.room.state(self.token()))
         elif path=='/api/health':
-            if ROOM.gate: self.reply(dict(ok=True,version=VERSION,instance=ROOM.instance)); return
-            self.reply(dict(ok=True,version=VERSION,instance=ROOM.instance,port=self.server.server_address[1],server_address=self.connection.getsockname()[0],client_address=self.client_address[0]))
+            if self.room.gate: self.reply(dict(ok=True,version=VERSION,instance=self.room.instance)); return
+            self.reply(dict(ok=True,version=VERSION,instance=self.room.instance,port=self.server.server_address[1],server_address=self.connection.getsockname()[0],client_address=self.client_address[0]))
         elif path=='/api/network':
-            with ROOM.lock:
-                token=self.token(); host=ROOM.get(token) is not None and token==ROOM.host
-                if ROOM.gate and not ROOM.get(token): self.reply(dict(ok=True,version=VERSION,host=False,mode=ROOM.mode,adapters=[],players=[])); return
-                self.reply(dict(ok=True,version=VERSION,mode=ROOM.mode,password_required=bool(ROOM.gate),public_url=(PAGES_INVITE_URL if ROOM.mode=='tunnel' and ROOM.pages_enabled else ROOM.public_url) if host else None,port=self.server.server_address[1],server_address=self.connection.getsockname()[0],client_address=self.client_address[0],host=host,bind=ROOM.bind if host else None,adapters=ROOM.adapters if host else [],players=[dict(name=p['name'],species=p['species'],address=p.get('address','Unknown'),online=time.time()-p.get('last_seen',0)<10) for p in ROOM.sessions.values()] if host else []))
+            with self.room.lock:
+                token=self.token(); host=self.room.get(token) is not None and token==self.room.host
+                if self.room.gate and not self.room.get(token): self.reply(dict(ok=True,version=VERSION,host=False,mode=self.room.mode,adapters=[],players=[])); return
+                self.reply(dict(ok=True,version=VERSION,mode=self.room.mode,password_required=bool(self.room.gate),public_url=(PAGES_INVITE_URL if self.room.mode=='tunnel' and self.room.pages_enabled else self.room.public_url) if host else None,port=self.server.server_address[1],server_address=self.connection.getsockname()[0],client_address=self.client_address[0],host=host,bind=self.room.bind if host else None,adapters=self.room.adapters if host else [],players=[dict(name=p['name'],species=p['species'],address=p.get('address','Unknown'),online=time.time()-p.get('last_seen',0)<10) for p in self.room.sessions.values()] if host else []))
         elif path=='/health':
             raw=b'<!doctype html><meta name="viewport" content="width=device-width"><title>Farms Race connection test</title><body style="background:#15271b;color:#e6edcb;font:18px system-ui;padding:30px"><h1>Connection successful</h1><p>This device can reach the Farms Race server.</p><a style="color:#d9e99e" href="/">Open game</a></body>'
             self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Content-Length',str(len(raw))); self.end_headers(); self.wfile.write(raw)
@@ -182,11 +198,11 @@ class Handler(SimpleHTTPRequestHandler):
         path=urlsplit(self.path).path
         try:
             origin=self.headers.get('Origin')
-            if ROOM.mode=='tunnel' and not ROOM.public_url:
+            if self.room.mode=='tunnel' and not self.room.public_url:
                 self.reply({'error':'Tunnel reconnecting. Try the permanent invite again shortly.'},503); return
-            expected=ROOM.public_url.rstrip('/') if ROOM.public_url else ('https' if ROOM.secure else 'http')+'://'+self.headers.get('Host','')
+            expected=self.room.public_url.rstrip('/') if self.room.public_url else ('https' if self.room.secure else 'http')+'://'+self.headers.get('Host','')
             allowed={expected}
-            if ROOM.mode=='tunnel' and ROOM.pages_enabled: allowed.add(https_url(PAGES_INVITE_URL).rstrip('/'))
+            if self.room.mode=='tunnel' and self.room.pages_enabled: allowed.add(https_url(PAGES_INVITE_URL).rstrip('/'))
             if self.headers.get('Sec-Fetch-Site')=='cross-site' or (origin is not None and origin not in allowed):
                 self.reply({'error':'Cross-origin request denied.'},403); return
             if self.headers.get('Content-Type','').split(';')[0].strip().lower()!='application/json' or self.headers.get('Transfer-Encoding'):
@@ -195,130 +211,135 @@ class Handler(SimpleHTTPRequestHandler):
             if not 0<n<=32768: raise ValueError('Invalid request size.')
             data=json.loads(self.rfile.read(n));
             if not isinstance(data,dict): raise ValueError('Invalid request.')
-            with ROOM.lock:
-                token=self.token(); session=ROOM.get(token)
+            with self.room.lock:
+                self.room.validate_request()
+                token=self.token(); session=self.room.get(token)
                 if path=='/api/join':
                     code=data.get('host_code')
                     recovery=data.get('recovery_code')
                     recovered=None
                     if recovery:
                         if isinstance(recovery,str) and len(recovery)<=128:
-                            recovered=next((t for t,p in ROOM.sessions.items() if hmac.compare_digest(p['recovery_code'],recovery)),None) if recovery.isascii() else None
-                    if ROOM.gate and (not session or code or recovery):
-                        if ROOM.gate.limited(): self.reply({'error':'Too many failed login attempts. Try again in one minute.'},429); return
-                        password_ok=bool(session) or ROOM.gate.verify(data.get('password'))
-                        code_ok=not code or (isinstance(code,str) and hmac.compare_digest(code.encode('utf-8'),ROOM.host_code.encode('utf-8')))
+                            recovered=next((t for t,p in self.room.sessions.items() if hmac.compare_digest(p['recovery_code'],recovery)),None) if recovery.isascii() else None
+                    if self.room.gate and (not session or code or recovery):
+                        if self.room.gate.limited(): self.reply({'error':'Too many failed login attempts. Try again in one minute.'},429); return
+                        password_ok=bool(session) or self.room.gate.verify(data.get('password'))
+                        code_ok=not code or (isinstance(code,str) and hmac.compare_digest(code.encode('utf-8'),self.room.host_code.encode('utf-8')))
                         if not password_ok or not code_ok or (recovery and recovered is None):
-                            ROOM.gate.failed(); self.reply({'error':'Incorrect room password or host code.'},403); return
-                    elif code and (not isinstance(code,str) or not hmac.compare_digest(code.encode('utf-8'),ROOM.host_code.encode('utf-8'))):
+                            self.room.gate.failed(); self.reply({'error':'Incorrect room password or host code.'},403); return
+                    elif code and (not isinstance(code,str) or not hmac.compare_digest(code.encode('utf-8'),self.room.host_code.encode('utf-8'))):
                         self.reply({'error':'Incorrect host recovery code.'},403); return
                     if recovery and recovered is None: self.reply({'error':'Incorrect player reconnect code.'},403); return
                     name=data.get('name','');
                     if not isinstance(name,str) or not 1<=len(name.strip())<=24: raise ValueError('Enter a name (1–24 characters).')
                     if recovered is not None:
-                        token=recovered; session=ROOM.sessions[token]
+                        token=recovered; session=self.room.sessions[token]
                     if not session:
-                        if len(ROOM.sessions)>=32: raise ValueError('Room is full.')
-                        token=secrets.token_urlsafe(32); session={'name':name.strip(),'species':None,'recovery_code':secrets.token_urlsafe(24)}; ROOM.sessions[token]=session
-                    elif not ROOM.game: session['name']=name.strip()
-                    if data.get('host_code')==ROOM.host_code or (ROOM.mode=='lan' and ROOM.host is None and ipaddress.ip_address(self.client_address[0]).is_loopback): ROOM.host=token
-                    session.update(last_seen=time.time(),address=self.client_address[0]); ROOM.changed(); self.reply(ROOM.state(token),token=token); return
-                if not session: self.reply({'error':'Join the room first.'},403 if ROOM.gate else 400); return
+                        if len(self.room.sessions)>=32: raise ValueError('Room is full.')
+                        token=secrets.token_urlsafe(32); session={'name':name.strip(),'species':None,'recovery_code':secrets.token_urlsafe(24)}; self.room.sessions[token]=session
+                    elif not self.room.game: session['name']=name.strip()
+                    if data.get('host_code')==self.room.host_code or (self.room.mode=='lan' and self.room.host is None and ipaddress.ip_address(self.client_address[0]).is_loopback): self.room.host=token
+                    session.update(last_seen=time.time(),address=self.client_address[0]); self.room.changed(); self.reply(self.room.state(token),token=token); return
+                if not session: self.reply({'error':'Join the room first.'},403 if self.room.gate else 400); return
                 session.update(last_seen=time.time(),address=self.client_address[0])
-                if path=='/api/claim': ROOM.claim(token,data.get('species'))
+                if path=='/api/claim': self.room.claim(token,data.get('species'))
                 elif path=='/api/advanced_settings':
-                    if token!=ROOM.host: raise ValueError('Only the host can change advanced setup.')
-                    if ROOM.game: raise ValueError('Advanced setup is locked after setup starts.')
+                    if token!=self.room.host: raise ValueError('Only the host can change advanced setup.')
+                    if self.room.game: raise ValueError('Advanced setup is locked after setup starts.')
                     enabled=data.get('enabled')
                     if type(enabled) is not bool: raise ValueError('Invalid advanced setup setting.')
-                    if not enabled and ROOM.advanced_enabled: ROOM.disable_advanced()
-                    else: ROOM.advanced_enabled=enabled
-                    ROOM.changed()
+                    if not enabled and self.room.advanced_enabled: self.room.disable_advanced()
+                    else: self.room.advanced_enabled=enabled
+                    self.room.changed()
                 elif path=='/api/ai_difficulty':
-                    if token!=ROOM.host: raise ValueError('Only the host can set AI difficulty.')
-                    if ROOM.game: raise ValueError('AI difficulty is locked after setup starts.')
-                    if not ROOM.advanced_enabled: raise ValueError('Enable advanced setup first.')
+                    if token!=self.room.host: raise ValueError('Only the host can set AI difficulty.')
+                    if self.room.game: raise ValueError('AI difficulty is locked after setup starts.')
+                    if not self.room.advanced_enabled: raise ValueError('Enable advanced setup first.')
                     difficulty=data.get('difficulty')
                     if difficulty not in ('easy','normal','hard'): raise ValueError('Invalid AI difficulty.')
-                    ROOM.ai_difficulty=difficulty; ROOM.changed()
+                    self.room.ai_difficulty=difficulty; self.room.changed()
                 elif path=='/api/victory_target':
-                    if token!=ROOM.host: raise ValueError('Only the host can set the victory target.')
-                    if ROOM.game: raise ValueError('Victory target is locked after setup starts.')
-                    if not ROOM.advanced_enabled: raise ValueError('Enable advanced setup first.')
+                    if token!=self.room.host: raise ValueError('Only the host can set the victory target.')
+                    if self.room.game: raise ValueError('Victory target is locked after setup starts.')
+                    if not self.room.advanced_enabled: raise ValueError('Enable advanced setup first.')
                     target=data.get('target_vp')
                     if type(target) is not int or not TARGET_VP<=target<=20: raise ValueError('Invalid victory point target.')
-                    ROOM.target_vp=target; ROOM.changed()
+                    self.room.target_vp=target; self.room.changed()
                 elif path=='/api/player_trading':
-                    if token!=ROOM.host: raise ValueError('Only the host can set player trading.')
-                    if ROOM.game: raise ValueError('Player trading is locked after setup starts.')
-                    if not ROOM.advanced_enabled: raise ValueError('Enable advanced setup first.')
+                    if token!=self.room.host: raise ValueError('Only the host can set player trading.')
+                    if self.room.game: raise ValueError('Player trading is locked after setup starts.')
+                    if not self.room.advanced_enabled: raise ValueError('Enable advanced setup first.')
                     enabled=data.get('enabled')
                     if type(enabled) is not bool: raise ValueError('Invalid player trading setting.')
-                    ROOM.player_trading=enabled; ROOM.changed()
+                    self.room.player_trading=enabled; self.room.changed()
                 elif path in ('/api/redesign_map','/api/randomize_map'):
-                    if token!=ROOM.host: raise ValueError('Only the host can change the map.')
-                    if ROOM.game: raise ValueError('Map is locked during a match.')
-                    if not ROOM.advanced_enabled: raise ValueError('Enable advanced setup first.')
-                    if path=='/api/randomize_map': ROOM.randomize_map()
-                    else: ROOM.redesign_map()
+                    if token!=self.room.host: raise ValueError('Only the host can change the map.')
+                    if self.room.game: raise ValueError('Map is locked during a match.')
+                    if not self.room.advanced_enabled: raise ValueError('Enable advanced setup first.')
+                    if path=='/api/randomize_map': self.room.randomize_map()
+                    else: self.room.redesign_map()
                 elif path=='/api/turn_order':
-                    if token!=ROOM.host: raise ValueError('Only the host can set turn order.')
-                    if ROOM.game: raise ValueError('Turn order is locked after setup starts.')
-                    if not ROOM.advanced_enabled: raise ValueError('Enable advanced setup first.')
+                    if token!=self.room.host: raise ValueError('Only the host can set turn order.')
+                    if self.room.game: raise ValueError('Turn order is locked after setup starts.')
+                    if not self.room.advanced_enabled: raise ValueError('Enable advanced setup first.')
                     mode=data.get('mode')
                     if mode not in TURN_ORDER_MODES: raise ValueError('Invalid turn order mode.')
-                    ROOM.turn_order_mode=mode; ROOM.changed()
+                    self.room.turn_order_mode=mode; self.room.changed()
                 elif path=='/api/battle_wait':
-                    if token!=ROOM.host: raise ValueError('Only the host can set battle response handling.')
-                    if ROOM.game: raise ValueError('Battle response handling is locked after setup starts.')
-                    if not ROOM.advanced_enabled: raise ValueError('Enable advanced setup first.')
+                    if token!=self.room.host: raise ValueError('Only the host can set battle response handling.')
+                    if self.room.game: raise ValueError('Battle response handling is locked after setup starts.')
+                    if not self.room.advanced_enabled: raise ValueError('Enable advanced setup first.')
                     mode=data.get('mode')
                     if mode not in BATTLE_WAIT_MODES: raise ValueError('Invalid battle response mode.')
-                    ROOM.battle_wait_mode=mode; ROOM.changed()
+                    self.room.battle_wait_mode=mode; self.room.changed()
                 elif path=='/api/mutation_settings':
-                    if token!=ROOM.host: raise ValueError('Only the host can set mutation rules.')
-                    if ROOM.game: raise ValueError('Mutation rules are locked after setup starts.')
-                    if not ROOM.advanced_enabled: raise ValueError('Enable advanced setup first.')
+                    if token!=self.room.host: raise ValueError('Only the host can set mutation rules.')
+                    if self.room.game: raise ValueError('Mutation rules are locked after setup starts.')
+                    if not self.room.advanced_enabled: raise ValueError('Enable advanced setup first.')
                     enabled=data.get('enabled'); count=data.get('count'); duplicates=data.get('allow_duplicates'); doubles=data.get('double_switch')
                     if type(enabled) is not bool or type(count) is not int or not 2<=count<=4 or type(duplicates) is not bool or type(doubles) is not bool:
                         raise ValueError('Invalid mutation settings.')
-                    if enabled and not duplicates and count*4>len(MUTATION_CARD_LIBRARY):
+                    if enabled and not duplicates and count*len(self.room.game_factions() or SPECIES)>len(MUTATION_CARD_LIBRARY):
                         raise ValueError('That many mutations requires duplicate assignments between factions.')
-                    ROOM.mutation_enabled=enabled; ROOM.mutation_count=count
-                    ROOM.allow_duplicate_mutations=duplicates; ROOM.double_mutation_switch=doubles
-                    ROOM.changed()
+                    self.room.mutation_enabled=enabled; self.room.mutation_count=count
+                    self.room.allow_duplicate_mutations=duplicates; self.room.double_mutation_switch=doubles
+                    self.room.changed()
                 elif path=='/api/start':
-                    if token!=ROOM.host: raise ValueError('Only the host can start.')
-                    if ROOM.game: raise ValueError('Match already started.')
-                    slots={p['species']:p['name'] for p in ROOM.sessions.values() if p['species']}
+                    if token!=self.room.host: raise ValueError('Only the host can start.')
+                    if self.room.game: raise ValueError('Match already started.')
+                    self.room.validate_start(token)
+                    slots={p['species']:p['name'] for p in self.room.sessions.values() if p['species']}
                     if not slots: raise ValueError('Claim at least one faction.')
-                    ROOM.game=Game(slots, terrain=ROOM.terrain, draft=True, turn_order_mode=ROOM.turn_order_mode, battle_wait_mode=ROOM.battle_wait_mode, map_shape_index=ROOM.map_shape_index, mutation_count=ROOM.mutation_count if ROOM.mutation_enabled else 1, allow_duplicate_mutations=ROOM.allow_duplicate_mutations if ROOM.mutation_enabled else False, double_mutation_switch=ROOM.double_mutation_switch, ai_difficulty=ROOM.ai_difficulty, player_trading=ROOM.player_trading, target_vp=ROOM.target_vp); ROOM.changed()
+                    self.room.game=Game(slots, terrain=self.room.terrain, draft=True, turn_order_mode=self.room.turn_order_mode, battle_wait_mode=self.room.battle_wait_mode, map_shape_index=self.room.map_shape_index, mutation_count=self.room.mutation_count if self.room.mutation_enabled else 1, allow_duplicate_mutations=self.room.allow_duplicate_mutations if self.room.mutation_enabled else False, double_mutation_switch=self.room.double_mutation_switch, ai_difficulty=self.room.ai_difficulty, player_trading=self.room.player_trading, target_vp=self.room.target_vp, factions=self.room.game_factions()); self.room.changed()
                 elif path=='/api/reset':
-                    if token!=ROOM.host: raise ValueError('Only the host can reset.')
-                    ROOM.game=None; ROOM.changed()
+                    if token!=self.room.host: raise ValueError('Only the host can reset.')
+                    self.room.game=None; self.room.changed()
                 elif path=='/api/takeover':
-                    if token!=ROOM.host or not ROOM.game: raise ValueError('Host only.')
+                    if token!=self.room.host or not self.room.game: raise ValueError('Host only.')
                     i=data.get('index');
-                    if type(i) is not int or not 0<=i<4: raise ValueError('Invalid faction.')
-                    p=ROOM.game.players[i]
-                    for s in ROOM.sessions.values():
+                    if type(i) is not int or not 0<=i<len(self.room.game.players): raise ValueError('Invalid faction.')
+                    p=self.room.game.players[i]
+                    for s in self.room.sessions.values():
                         if s['species']==p.species: s['species']=None
                     p.is_ai_slot=True; p.player_name=None
-                    if ROOM.game.setup is not None: ROOM.game.advance_setup()
-                    if ROOM.game.round_roll is not None: ROOM.game.advance_round_roll()
-                    if ROOM.game.current_player_index==i and ROOM.game.pending_dice is not None:
-                        dice=ROOM.game.pending_dice; wild=ROOM.game.ai_choose_resource_need(i); ROOM.game.finish_production(dice,[wild if x=='Wild' else x for x in dice])
-                    ROOM.game.add_log(f'{p.species} transferred to AI.'); ROOM.changed()
+                    if self.room.game.setup is not None: self.room.game.advance_setup()
+                    if self.room.game.round_roll is not None: self.room.game.advance_round_roll()
+                    if self.room.game.current_player_index==i and self.room.game.pending_dice is not None:
+                        dice=self.room.game.pending_dice; wild=self.room.game.ai_choose_resource_need(i); self.room.game.finish_production(dice,[wild if x=='Wild' else x for x in dice])
+                    self.room.game.add_log(f'{p.species} transferred to AI.'); self.room.changed()
                 elif path=='/api/action':
-                    if not ROOM.game: raise ValueError('No match running.')
-                    if data.get('rev')!=ROOM.rev: raise ValueError('Game state changed. Try again.')
-                    idx=next((i for i,s in enumerate(SPECIES) if s[0]==session['species']),None)
+                    if not self.room.game: raise ValueError('No match running.')
+                    if data.get('rev')!=self.room.rev: raise ValueError('Game state changed. Try again.')
+                    idx=self.room.player_index(session['species'])
                     if idx is None: raise ValueError('Spectators cannot play.')
                     action=data.get('action'); params=data.get('params',{})
                     if not isinstance(action,str) or not isinstance(params,dict): raise ValueError('Invalid action.')
-                    ROOM.game.action(idx,action,params); ROOM.changed()
+                    self.room.game.action(idx,action,params); self.room.changed()
                 else: self.reply({'error':'Not found'},404); return
-                self.reply(ROOM.state(token))
+                if path in ('/api/advanced_settings','/api/ai_difficulty','/api/victory_target','/api/player_trading','/api/redesign_map','/api/randomize_map','/api/turn_order','/api/battle_wait','/api/mutation_settings'):
+                    self.room.setup_changed()
+                self.reply(self.room.state(token))
+        except CheckpointError as e: self.reply({'error':str(e)},503)
         except (ValueError,TypeError,KeyError,OverflowError) as e: self.reply({'error':str(e) or 'Invalid request.'},400)
         except (BrokenPipeError,ConnectionResetError,TimeoutError): pass
 

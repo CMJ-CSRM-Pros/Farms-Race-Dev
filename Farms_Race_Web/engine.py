@@ -1046,7 +1046,7 @@ class Game:
         elif kind=='insecure':
             targets=self.event_options(e)
             if targets:
-                r=max(targets,key=lambda r:(r.controlling_player()!=idx, (r.human_token or 0)+sum(r.total_herds(i) for i in range(4) if i!=idx)))
+                r=max(targets,key=lambda r:(r.controlling_player()!=idx, (r.human_token or 0)+sum(r.total_herds(i) for i in range(len(self.players)) if i!=idx)))
                 data={'choice':'free','region':f'{r.q},{r.r}'}
         # AI declines optional retaliation to avoid runaway exchanges.
         self.resolve_event(idx,data)
@@ -1122,7 +1122,7 @@ class Game:
         if trade_log:
             return trade_log
 
-        useful = [c for c in p.spy_cards if c in ("Thievery", "Propaganda", "Double Agent", "Pocket Nuke") or (c == "Field Hospital" and any(r.injured_herds.get(idx, 0) for r in self.regions)) or (c == "Blackmail" and any(self.visible_vp(i) > self.visible_vp(idx) for i in range(4)))]
+        useful = [c for c in p.spy_cards if c in ("Thievery", "Propaganda", "Double Agent", "Pocket Nuke") or (c == "Field Hospital" and any(r.injured_herds.get(idx, 0) for r in self.regions)) or (c == "Blackmail" and any(self.visible_vp(i) > self.visible_vp(idx) for i in range(len(self.players))))]
         if useful and random.random() < .65:
             for c in useful:
                 if self.play_spy_card(c,idx): return f"played {c}"
@@ -1253,22 +1253,27 @@ class Game:
             raise ValueError("Invalid map shape.")
         return MAP_SHAPES[shape_index]
 
-    def __init__(self, slots, terrain=None, draft=False, turn_order_mode="default", battle_wait_mode="active", map_shape_index=0, mutation_count=1, allow_duplicate_mutations=False, double_mutation_switch=False, ai_difficulty="normal", player_trading=False, target_vp=TARGET_VP):
+    def __init__(self, slots, terrain=None, draft=False, turn_order_mode="default", battle_wait_mode="active", map_shape_index=0, mutation_count=1, allow_duplicate_mutations=False, double_mutation_switch=False, ai_difficulty="normal", player_trading=False, target_vp=TARGET_VP, factions=None):
+        names=[species for species,_,_ in SPECIES]
+        factions=names if factions is None else factions
+        if not isinstance(factions,(list,tuple)) or not 2<=len(factions)<=len(names) or any(not isinstance(name,str) or name not in names for name in factions) or len(set(factions))!=len(factions):
+            raise ValueError("Choose two to four distinct factions.")
+        if any(name not in factions for name in slots): raise ValueError("A player has an inactive faction.")
         if turn_order_mode not in TURN_ORDER_MODES: raise ValueError("Invalid turn order mode.")
         if battle_wait_mode not in BATTLE_WAIT_MODES: raise ValueError("Invalid battle response mode.")
         if ai_difficulty not in ('easy','normal','hard'): raise ValueError("Invalid AI difficulty.")
         if type(player_trading) is not bool: raise ValueError("Invalid player trading setting.")
         if type(target_vp) is not int or not TARGET_VP <= target_vp <= 20: raise ValueError("Invalid victory point target.")
         if not draft and turn_order_mode != "default": raise ValueError("Dice-based turn order requires pre-game setup.")
-        if type(mutation_count) is not int or not 1 <= mutation_count <= 4 or (not allow_duplicate_mutations and mutation_count * 4 > len(MUTATIONS)):
+        if type(mutation_count) is not int or not 1 <= mutation_count <= 4 or (not allow_duplicate_mutations and mutation_count * len(factions) > len(MUTATIONS)):
             raise ValueError("Invalid mutation distribution.")
         if type(allow_duplicate_mutations) is not bool or type(double_mutation_switch) is not bool:
             raise ValueError("Invalid mutation settings.")
         self.ai_difficulty=ai_difficulty; self.player_trading=player_trading; self.target_vp=target_vp; self.map_shape_index=map_shape_index
         _,self.map_coordinates,self.map_starting_coordinates=self.map_shape_data(map_shape_index)
-        self.turn_order_mode=turn_order_mode; self.battle_wait_mode=battle_wait_mode; self.turn_order=list(range(4)); self.turn_order_rolls=None; self.round_roll=None
+        self.turn_order_mode=turn_order_mode; self.battle_wait_mode=battle_wait_mode; self.turn_order=list(range(len(factions))); self.turn_order_rolls=None; self.round_roll=None
         self.mutation_count=mutation_count; self.allow_duplicate_mutations=allow_duplicate_mutations; self.double_mutation_switch=double_mutation_switch; self.mutations_assigned=False
-        self.players = [Player(species, color, icon, player_name=slots.get(species), is_ai_slot=species not in slots) for species,color,icon in SPECIES]
+        self.players = [Player(species, color, icon, player_name=slots.get(species), is_ai_slot=species not in slots) for species,color,icon in SPECIES if species in factions]
         self.turn_number=1; self.current_player_index=0; self.phase='Preparation'; self.game_over=False; self.winner=None
         self.turn_log=[]; self.last_roll_text='The farms are ready.'; self.status='Prepare your herds.'; self.nukiest_owner=None; self.turn_attacked_regions=set(); self.pending_dice=None
         self.roll_game_id=uuid4().hex; self.roll_serial=0; self.roll_notice=None
@@ -1285,15 +1290,15 @@ class Game:
         if draft:
             roll_size=2 if double_mutation_switch else 1
             self.phase='Setup'; self.status=f'Roll {roll_size} six-sided dice to determine starting-position selection order.'
-            self.setup={'stage':'roll','roll_size':roll_size,'rolls':{i:[] for i in range(4)},'scores':{i:[] for i in range(4)},'round_players':list(range(4)),'resolved_scores':{},'doubles':[],'pending':list(range(4)), 'order':[], 'choices':{}}
+            self.setup={'stage':'roll','roll_size':roll_size,**self.new_order_roll(),'doubles':[], 'choices':{}}
             self.advance_setup()
         else:
-            self.finish_setup(dict(enumerate(self.starting_coords())))
+            self.finish_setup(dict(enumerate(self.starting_coords()[:len(self.players)])))
 
     def finish_setup(self, choices):
         if self.turn_order_mode != 'default':
             self.turn_order=self.setup['order'][:]
-            self.turn_order_rolls=[self.setup['rolls'][i][:] for i in range(4)]
+            self.turn_order_rolls=[self.setup['rolls'][i][:] for i in range(len(self.players))]
         if not self.mutations_assigned:
             self.assign_mutations()
         eligible=[]
@@ -1310,7 +1315,7 @@ class Game:
 
     def complete_setup(self, choices):
         self.place_human_tokens()
-        for i in range(4):
+        for i in range(len(self.players)):
             self.place_starting_building_and_herds(i,self.region_lookup[choices[i]])
             # Starting resource compensation follows the actual first-round position.
             for _ in range(max(0,self.turn_order.index(i)-1)): self.players[i].gain(random.choice(RESOURCE_TYPES))
@@ -1339,9 +1344,9 @@ class Game:
             self.add_log(f'{self.current_player.display_name} earned {len(scored)} conquest VP from Turmoil at {", ".join(scored)}.')
             self.check_winner()
 
-    @staticmethod
-    def new_order_roll():
-        return {'rolls':{i:[] for i in range(4)},'scores':{i:[] for i in range(4)},'round_players':list(range(4)),'resolved_scores':{},'pending':list(range(4)), 'order':[]}
+    def new_order_roll(self):
+        indices=list(range(len(self.players)))
+        return {'rolls':{i:[] for i in indices},'scores':{i:[] for i in indices},'round_players':indices[:],'resolved_scores':{},'pending':indices[:], 'order':[]}
 
     def advance_order_rolls(self,d):
         while True:
@@ -1359,7 +1364,7 @@ class Game:
                     d['resolved_scores'][group[0]]=score
             d['pending']=tied
             if not d['pending']:
-                d['order']=sorted(range(4),key=lambda i:tuple(d['scores'][i])); return True
+                d['order']=sorted(range(len(self.players)),key=lambda i:tuple(d['scores'][i])); return True
             d['round_players']=tied[:]
             self.status='Tie! Only tied factions roll again.'
 
@@ -1375,7 +1380,7 @@ class Game:
         d=self.round_roll
         if d is None or not self.advance_order_rolls(d): return
         self.turn_order=d['order'][:]
-        self.turn_order_rolls=[d['rolls'][i][:] for i in range(4)]
+        self.turn_order_rolls=[d['rolls'][i][:] for i in range(len(self.players))]
         self.round_roll=None
         self.begin_ordered_round()
 
@@ -1389,7 +1394,7 @@ class Game:
     def round_roll_snapshot(self):
         d=self.round_roll
         if d is None: return None
-        return dict(rolls=[d['rolls'][i][:] for i in range(4)],pending=d['pending'][:])
+        return dict(rolls=[d['rolls'][i][:] for i in range(len(self.players))],pending=d['pending'][:])
 
     def advance_setup(self):
         d=self.setup
@@ -1399,7 +1404,7 @@ class Game:
         if d['stage']=='roll':
             if not self.advance_order_rolls(d): return
             d['stage']='choose'
-        while len(d['choices'])<4:
+        while len(d['choices'])<len(self.players):
             i=d['order'][len(d['choices'])]
             self.status=f'{self.players[i].species}: choose an unclaimed starting position.'
             if not self.players[i].is_ai_slot: return
@@ -1508,7 +1513,7 @@ class Game:
         d=self.setup
         choices={str(i):f'{q},{r}' for i,(q,r) in d['choices'].items()}
         current=(d['switch_offer']['target'] if d['switch_offer'] else d['switch_pending'][0]) if d['stage']=='mutation_switch' and (d['switch_offer'] or d['switch_pending']) else d['order'][len(d['choices'])] if d['stage']=='choose' else None
-        return dict(stage=d['stage'],rolls=[d['rolls'][i][:] for i in range(4)],pending=d['pending'][:],order=d['order'][:],choices=choices,current=current,doubles=d.get('doubles',[])[:],switch_pending=d.get('switch_pending',[])[:],switch_offer=d.get('switch_offer'))
+        return dict(stage=d['stage'],rolls=[d['rolls'][i][:] for i in range(len(self.players))],pending=d['pending'][:],order=d['order'][:],choices=choices,current=current,doubles=d.get('doubles',[])[:],switch_pending=d.get('switch_pending',[])[:],switch_offer=d.get('switch_offer'))
 
     def check_winner(self, silent=False):
         self.update_nukiest()
@@ -1583,7 +1588,7 @@ class Game:
 
     def spy_score(self,idx): return self.visible_vp(idx)-len(self.players[idx].played_spy_vp)
 
-    def eligible_victims(self,idx): return [i for i in range(4) if i!=idx and self.spy_score(i)>self.spy_score(idx)]
+    def eligible_victims(self,idx): return [i for i in range(len(self.players)) if i!=idx and self.spy_score(i)>self.spy_score(idx)]
 
     def play_spy_card(self,card,player_idx,target_region=None,resource=None,victim=None,choices=None):
         p=self.players[player_idx]; eligible=self.eligible_victims(player_idx)

@@ -2,6 +2,7 @@ import unittest, random
 from collections import Counter
 from unittest.mock import patch
 from engine import Game, MAX_HERDS_PER_PLAYER, MUTATIONS, SPY_DECK_TEMPLATE, VP_CARDS, BARN_COST, ARMORY_COST, SPY_COST, NUKE_COST, RESOURCE_TYPES, REGION_TYPES, MAP_SHAPES, MAP_SHAPE_COUNT, ISLAND_CORE_COORDS, ISLAND_PENINSULA_COORDS
+from game_checkpoint import dump_game, load_game
 
 class GameTests(unittest.TestCase):
     def setUp(self):
@@ -18,6 +19,48 @@ class GameTests(unittest.TestCase):
     def prepare(self,mut='Blue-Blooded'):
         self.g.players[0].mutation=mut;self.g.action(0,'prepare',{})
     def give(self,i,card): self.g.players[i].spy_cards.append(card)
+    def test_variable_factions_support_setup_and_turns(self):
+        g=Game({'Pigs':'Host','Chickens':'Guest'},draft=True,turn_order_mode='initial',factions=['Pigs','Chickens'])
+        self.assertEqual([p.species for p in g.players],['Pigs','Chickens'])
+        with patch('engine.random.randint',side_effect=[1,2]):
+            g.action(0,'setup_roll',{});g.action(1,'setup_roll',{})
+        self.assertEqual(g.setup['order'],[0,1])
+        for idx in (0,1):
+            q,r=g.starting_coords()[idx]
+            g.action(idx,'setup_choose',{'region':f'{q},{r}'})
+        self.assertIsNone(g.setup)
+        self.assertEqual(g.turn_order,[0,1])
+        self.assertEqual(len(g.snapshot(0)['players']),2)
+        self.assertEqual(len(g.eligible_victims(0)),0)
+        g.advance_turn();self.assertEqual(g.current_player_index,1)
+        g.advance_turn();self.assertEqual((g.turn_number,g.current_player_index),(2,0))
+    def test_variable_factions_validate_participants(self):
+        for factions in ([],['Cows'],['Cows','Cows'],['Cows','Unknown'],['Cows',None]):
+            with self.subTest(factions=factions),self.assertRaises(ValueError):
+                Game({},factions=factions)
+        with self.assertRaises(ValueError):
+            Game({'Sheep':'Guest'},factions=['Cows','Pigs'])
+    def test_three_faction_ai_and_round_initiative(self):
+        with patch('engine.random.randint',side_effect=[2,3]):
+            g=Game({'Sheep':'Host'},draft=True,turn_order_mode='each_round',mutation_count=3,factions=['Sheep','Pigs','Chickens'])
+        with patch('engine.random.randint',return_value=1):
+            g.action(0,'setup_roll',{})
+        q,r=g.starting_coords()[0]
+        g.action(0,'setup_choose',{'region':f'{q},{r}'})
+        self.assertIsNone(g.setup)
+        self.assertEqual(len({mutation for player in g.players for mutation in player.mutation}),9)
+        g.advance_turn()
+        self.assertTrue(g.current_player.is_ai_slot)
+        g.ai_step()
+        while g.turn_number==1 and g.turn_order.index(g.current_player_index)<2:
+            g.advance_turn()
+        with patch('engine.random.randint',side_effect=[2,3]):
+            g.advance_turn()
+        self.assertEqual(g.round_roll['pending'],[0])
+        with patch('engine.random.randint',return_value=1):
+            g.action(0,'round_roll',{})
+        self.assertIsNone(g.round_roll)
+        self.assertEqual(g.turn_order,[0,1,2])
     def test_victory_target_threshold_and_validation(self):
         for target in (10,11,15,20):
             with self.subTest(target=target):
@@ -602,6 +645,16 @@ class GameTests(unittest.TestCase):
         self.assertFalse(any(e['kind']=='retaliate' for e in g.events))
         g.action(1,'battle_close',{})
         self.assertIsNone(g.battle_context)
+    def test_checkpoint_resumes_pending_battle(self):
+        g=self.g;self.prepare()
+        with patch.object(g,'roll_combat_dice',side_effect=[(['Blank'],0),(['Blank'],0)]):
+            g.action(0,'start_battle',{'target':'1,0','forces':[{'source':'0,0','count':1}]})
+        restored=load_game(dump_game(g))
+        self.assertEqual(restored.battle_context['stage'],'round')
+        self.assertIs(restored.battle_context['region'],restored.region('1,0'))
+        restored.action(0,'battle_ready',{'choice':'retreat','allocations':[{'region':'0,0','healthy':1,'injured':0}]})
+        restored.action(1,'battle_ready',{'choice':'ready'})
+        self.assertEqual(restored.battle_context['stage'],'summary')
     def test_staged_battle_validates_all_sources_before_moving_herds(self):
         g=self.g;self.prepare();self.c.add_herds(0,1);g.ready[self.c]=[1,0]
         with self.assertRaises(ValueError):

@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!requirements-online.txt
+!engine.py
+!game_checkpoint.py
+!checkpoint_store.py
+!cloud_server.py
+!server.py
+!remote_host.py
+!networking.py
+!web/
+!web/**

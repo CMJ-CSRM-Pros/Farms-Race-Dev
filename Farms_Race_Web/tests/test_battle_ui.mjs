@@ -115,3 +115,11 @@ test('damage allocation is capped and can be revised before applying', () => {
   click('i0');
   assert.equal(run('battleDamageTotal()'), 0);
 });
+
+test('battle figures use active faction identities instead of fixed indices', () => {
+  const {run} = loadBattle();
+  run(`state={me:0,game:{players:[{species:'Pigs'},{species:'Chickens'}],event:{damage:1}}}; battleDraft={damage:{}}`);
+  assert.match(run("battleFigure('healthy',0,'h0',true)"), /Pigs herd/);
+  assert.match(run("battleFigure('healthy',1,'h0',false)"), /animal_chickens/);
+  assert.equal(run('factionColor(0)'), '#f598bd');
+});

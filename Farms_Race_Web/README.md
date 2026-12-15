@@ -1,3 +1,11 @@
+# Online hosting preview
+
+An independent multi-game online service and Azure deployment templates are
+available for evaluation. See [AZURE_HOSTING.md](AZURE_HOSTING.md) for private
+recovery codes, checkpoints, shutdown, cost warnings, and deployment limits.
+The App Service deployment and recovery of two concurrent games have been
+tested on Azure; usage and quota limits still need monitoring.
+
 # V9.1 update — island maps and mutation options
 
 The host must enable **Advanced game setup** to customize the victory target (10–20 VP), map shape and resources, turn order, battle response timing, mutations, AI difficulty, or player trading. The default victory target is 10 VP. Player trading is off by default; supply trading remains available. Disabling Advanced restores defaults and generates a new default-shape map. Easy AI chooses random moves and attacks; Normal uses the existing scoring; Hard commits larger forces and avoids unfavorable attacks. Difficulty also applies to factions transferred to AI.
