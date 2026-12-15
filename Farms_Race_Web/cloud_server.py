@@ -378,6 +378,18 @@ class CloudHandler(Handler):
                             raise ValueError('Claim a faction before changing readiness.')
                         session['ready'] = data['ready']
                         self.room.changed()
+                    elif path == '/api/cloud/leave':
+                        if self.room.game and self.room.game.setup is None:
+                            raise ValueError('Return to startup is available during setup only.')
+                        if token == self.room.host:
+                            self.room.closed = True
+                            with self.server.rooms_lock:
+                                self.server.rooms.pop(self.room.instance, None)
+                        elif not self.room.game:
+                            del self.room.sessions[token]
+                            self.room.setup_changed()
+                        self.reply({'service': True, 'left': True})
+                        return
                     elif path == '/api/cloud/publish':
                         if token != self.room.host or not self.room.multiplayer or self.room.game:
                             raise ValueError('Only the multiplayer host can send invites.')

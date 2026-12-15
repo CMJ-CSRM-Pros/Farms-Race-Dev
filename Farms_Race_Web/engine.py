@@ -162,6 +162,7 @@ class Player:
         self.player_name = player_name or ("You" if is_human else None)
         self.controller_id = controller_id
         self.is_ai_slot = is_ai_slot
+        self.trading_enabled = True
 
         self.resources = {r: 0 for r in RESOURCE_TYPES}
         self.spy_cards = []
@@ -1331,6 +1332,7 @@ class Game:
 
     def begin_player_turn(self):
         idx=self.current_player_index
+        self.expire_ineligible_trades()
         self.turn_start_owners={r:r.controlling_player() for r in self.regions}
         self.phase='Preparation'; self.pending_dice=None; self.status=f'{self.current_player.display_name}: preparation.'
         scored=[]
@@ -1633,11 +1635,9 @@ class Game:
 
     def ai_step(self):
         if self.game_over or self.setup is not None or self.round_roll is not None: return
-        if self.trade_offer is not None:
-            self.ai_respond_to_trade()
-            return
         if self.trade_ai_pending():
-            self.ai_propose_trade()
+            if self.trade_offer is not None: self.ai_respond_to_trade()
+            else: self.ai_propose_trade()
             return
         if self.battle_context and self.battle_context['stage']=='summary':
             if self.battle_ai_pending():
@@ -1704,7 +1704,18 @@ class Game:
         self.check_winner()
 
     def player_trade_eligible(self, idx):
-        return type(idx) is int and 0 <= idx < len(self.players) and idx != self.current_player_index
+        return type(idx) is int and 0 <= idx < len(self.players) and idx != self.current_player_index and self.players[idx].trading_enabled
+
+    def expire_ineligible_trades(self):
+        offer=self.trade_offer
+        if not offer: return
+        if not self.player_trade_eligible(offer['proposer']) or (offer['target'] is not None and not self.player_trade_eligible(offer['target'])):
+            self.trade_offer=None; self.trade_counters={}
+            self.add_log('A player trade ended because a participant is no longer eligible.')
+            return
+        self.trade_counters={key:counter for key,counter in self.trade_counters.items()
+            if self.player_trade_eligible(counter['proposer']) and self.player_trade_eligible(counter['target'])}
+        self.finish_exhausted_trade()
 
     def normalize_trade_bundle(self, bundle):
         if not isinstance(bundle,dict) or any(resource not in RESOURCE_TYPES for resource in bundle):
@@ -1789,8 +1800,7 @@ class Game:
         offer=self.trade_offer
         if offer and not self.trade_counters and not any(self.trade_can_respond(i,offer) for i in range(len(self.players))):
             self.trade_offer=None
-            self.status='Player trade declined by all eligible players.'
-            self.add_log(self.status)
+            self.add_log('Player trade declined by all eligible players.')
 
     def trade_action(self, idx, action, data):
         def require(condition,msg):
@@ -1814,7 +1824,6 @@ class Game:
             self.trade_offer=dict(id=self.trade_serial,proposer=idx,target=target,broadcast=target is None,counter=False,give=give,receive=receive,declined=set())
             self.trade_counters={}
             if target is None:
-                self.status='A public player trade is pending. The active turn is paused until it is resolved.'
                 self.add_log('A public player trade is pending.')
             return
         base=self.trade_offer
@@ -1829,16 +1838,14 @@ class Game:
             if offer is base: self.trade_offer=None; self.trade_counters={}
             else: del self.trade_counters[slot]; self.finish_exhausted_trade()
             if offer['broadcast']:
-                self.status='Public player trade cancelled.'
-                self.add_log(self.status)
+                self.add_log('Public player trade cancelled.')
             return
         require(self.trade_can_respond(idx,offer),'You are not eligible to respond to this trade.')
         if action=='player_trade_reject':
             if offer is base: offer['declined'].add(idx)
             else: del self.trade_counters[slot]
             if offer['broadcast']:
-                self.status=f'{self.players[idx].species} declined the public player trade.'
-                self.add_log(self.status)
+                self.add_log(f'{self.players[idx].species} declined the public player trade.')
             self.finish_exhausted_trade()
             return
         if action=='player_trade_counter':
@@ -1850,7 +1857,6 @@ class Game:
             counter_slot=idx if offer is base else slot
             self.trade_counters[counter_slot]=dict(id=self.trade_serial,proposer=idx,target=proposer,broadcast=False,counter=True,give=give,receive=receive)
             if base['broadcast']:
-                self.status=f'{self.players[idx].species} made a counteroffer. The active turn remains paused.'
                 self.add_log('A player counteroffer is pending.')
             return
         require(action=='player_trade_accept','Invalid player trade response.')
@@ -1865,12 +1871,17 @@ class Game:
             self.players[receiver].gain(resource,offered)
         self.trade_offer=None; self.trade_counters={}
         if offer['broadcast']:
-            self.status=f'{self.players[proposer].species} and {self.players[receiver].species} completed a public player trade.'
-            self.add_log(self.status)
+            self.add_log(f'{self.players[proposer].species} and {self.players[receiver].species} completed a public player trade.')
 
     def action(self,idx,action,data):
         def require(condition,msg):
             if not condition: raise ValueError(msg)
+        if action=='player_trade_preference':
+            require(self.player_trading and type(idx) is int and 0<=idx<len(self.players) and not self.players[idx].is_ai_slot,'Player trading is unavailable.')
+            require(type(data.get('enabled')) is bool,'Choose whether to enable player trades.')
+            self.players[idx].trading_enabled=data['enabled']
+            if not data['enabled']: self.expire_ineligible_trades()
+            return
         if action=='dismiss_nuke_report':
             require(type(idx) is int and 0<=idx<len(self.players) and not self.players[idx].is_ai_slot,'Invalid player.')
             report_id=data.get('id')
@@ -1891,8 +1902,6 @@ class Game:
         if action in ('player_trade_offer','player_trade_accept','player_trade_counter','player_trade_reject','player_trade_cancel'):
             require(type(idx) is int and 0<=idx<len(self.players) and not self.players[idx].is_ai_slot,'AI factions cannot be controlled by a player.')
             self.trade_action(idx,action,data); self.check_winner(); return
-        if self.trade_offer is not None:
-            require(action=='trade' and idx==self.current_player_index,'A player trade is pending; the active turn is paused.')
         require(idx==self.current_player_index and not self.current_player.is_ai_slot,'It is not your turn.')
         p=self.current_player
         if self.pending_dice is not None:
@@ -2007,7 +2016,7 @@ class Game:
         for i,p in enumerate(self.players):
             vp_breakdown=dict(barns=self.barn_count(i),armories=self.armory_count(i),conquest_tokens=p.vp_tokens,nukiest_award=int(self.nukiest_owner==i))
             mutation=p.mutation[:] if isinstance(p.mutation,list) else p.mutation
-            players.append(dict(species=p.species,color=p.color,name=p.player_name if not p.is_ai_slot else 'AI',ai=p.is_ai_slot,mutation=mutation,vp=self.visible_vp(i),vp_breakdown=vp_breakdown,herds=self.total_herds(i),buildings=self.building_count(i),resource_count=p.total_resources(),spy_count=len(p.spy_cards),spy_score=self.spy_score(i),ready_spies=[c for c in dict.fromkeys(p.spy_cards) if self.spy_ready(i,c)] if i==viewer else None,nukes=p.nuke_tokens_unspent,nukes_used=p.nuke_tokens_total-p.nuke_tokens_unspent,nuke_total=p.nuke_tokens_total,resources=p.resources.copy() if i==viewer else None,spies=p.spy_cards[:] if i==viewer else None))
+            players.append(dict(species=p.species,color=p.color,name=p.player_name if not p.is_ai_slot else 'AI',ai=p.is_ai_slot,trading_enabled=p.trading_enabled,mutation=mutation,vp=self.visible_vp(i),vp_breakdown=vp_breakdown,herds=self.total_herds(i),buildings=self.building_count(i),resource_count=p.total_resources(),spy_count=len(p.spy_cards),spy_score=self.spy_score(i),ready_spies=[c for c in dict.fromkeys(p.spy_cards) if self.spy_ready(i,c)] if i==viewer else None,nukes=p.nuke_tokens_unspent,nukes_used=p.nuke_tokens_total-p.nuke_tokens_unspent,nuke_total=p.nuke_tokens_total,resources=p.resources.copy() if i==viewer else None,spies=p.spy_cards[:] if i==viewer else None))
         regions=[dict(id=f'{r.q},{r.r}',q=r.q,r=r.r,terrain=r.region_type,resource=r.resource,owner=r.controlling_player(),home=r.starting_player,contested=r.battle_active,allied_humans=bool(r.human_token and r.controlling_player() is not None and self.players[r.controlling_player()].has_mutation('Adorable')),humans=(r.human_token if r.human_revealed or (viewer is not None and r.controlling_player()==viewer and self.players[viewer].has_mutation('Adorable')) else '?') if r.human_token is not None else None,healthy=r.healthy_herds.copy(),injured=r.injured_herds.copy(),barn=r.barn_owner,armory=r.armory_owner,turmoil=r.turmoil,attacked=r.attacked_this_turn,ready=sum(self.ready_herds(r,viewer)) if viewer==self.current_player_index else 0,ready_injured=self.ready_herds(r,viewer)[1] if viewer==self.current_player_index else 0,nuked=r in self.nuked_regions) for r in self.regions]
         event=None
         if self.events:
@@ -2052,7 +2061,7 @@ class Game:
         trade_offers=[]
         if self.trade_offer is not None:
             for offer in [self.trade_offer,*self.trade_counters.values()]:
-                visible=offer['broadcast'] or viewer in (offer['proposer'],offer['target']) and viewer is not None
+                visible=(viewer is None or self.players[viewer].trading_enabled) and (offer['broadcast'] or viewer in (offer['proposer'],offer['target']) and viewer is not None)
                 if not visible: continue
                 responder=self.trade_can_respond(viewer,offer)
                 trade_offers.append(dict(id=offer['id'],proposer=offer['proposer'],proposer_name=self.players[offer['proposer']].species,

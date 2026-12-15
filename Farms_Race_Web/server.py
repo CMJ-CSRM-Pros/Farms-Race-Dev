@@ -103,8 +103,8 @@ class Room:
         return state
     def tick_once(self):
         with self.lock:
-            normal_ai=self.game and self.game.trade_offer is None and (self.game.players[self.game.events[-1]['idx']].is_ai_slot if self.game.events else self.game.current_player.is_ai_slot)
-            battle_auto=self.game and self.game.trade_offer is None and (self.game.battle_ai_pending() or self.game.battle_timeout_due())
+            normal_ai=self.game and (self.game.players[self.game.events[-1]['idx']].is_ai_slot if self.game.events else self.game.current_player.is_ai_slot)
+            battle_auto=self.game and (self.game.battle_ai_pending() or self.game.battle_timeout_due())
             trade_auto=self.game and self.game.trade_ai_pending()
             if self.game and self.game.setup is None and self.game.round_roll is None and not self.game.game_over and (self.mode!="tunnel" or self.tunnel_status=="online") and (normal_ai or battle_auto or trade_auto):
                 self.game.ai_step(); self.changed()
@@ -242,7 +242,13 @@ class Handler(SimpleHTTPRequestHandler):
                     session.update(last_seen=time.time(),address=self.client_address[0]); self.room.changed(); self.reply(self.room.state(token),token=token); return
                 if not session: self.reply({'error':'Join the room first.'},403 if self.room.gate else 400); return
                 session.update(last_seen=time.time(),address=self.client_address[0])
-                if path=='/api/claim': self.room.claim(token,data.get('species'))
+                if path=='/api/leave':
+                    if self.room.game and self.room.game.setup is None: raise ValueError('Return to startup is available during setup only.')
+                    if token==self.room.host:
+                        self.room.game=None; self.room.sessions.clear(); self.room.host=None; self.room.disable_advanced(); self.room.changed()
+                    elif not self.room.game:
+                        del self.room.sessions[token]; self.room.setup_changed(); self.room.changed()
+                elif path=='/api/claim': self.room.claim(token,data.get('species'))
                 elif path=='/api/advanced_settings':
                     if token!=self.room.host: raise ValueError('Only the host can change advanced setup.')
                     if self.room.game: raise ValueError('Advanced setup is locked after setup starts.')

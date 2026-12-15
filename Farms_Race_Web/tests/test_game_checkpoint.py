@@ -49,6 +49,13 @@ class GameCheckpointTests(unittest.TestCase):
         self.assertEqual(restored.players[2].resources['Wheat'], 1)
         self.assertIsNone(restored.trade_offer)
 
+    def test_trade_preference_survives_saves_and_old_saves_default_enabled(self):
+        game = Game({'Cows': 'Host', 'Sheep': 'Guest'}, player_trading=True)
+        game.action(1, 'player_trade_preference', {'enabled': False})
+        self.assertFalse(load_game(dump_game(game)).players[1].trading_enabled)
+        del game.players[1].trading_enabled
+        self.assertTrue(load_game(dump_game(game)).players[1].trading_enabled)
+
     def test_rejects_nonfinite_deadline(self):
         game = Game({'Cows': 'Host'})
         checkpoint = json.loads(dump_game(game))

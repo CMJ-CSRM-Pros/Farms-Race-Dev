@@ -35,4 +35,5 @@ fail=false;live=offline;let [empty]=await req('state',undefined,gc);assert.equal
 live=second;let [ok,g2]=await req('state',undefined,gc);assert.equal(ok.status,200);assert.equal(g2.me,1);assert.equal(g2.joined,true);assert.equal(g2.instance,s.instance);assert.equal(g2.game.turn,before.turn);
 let [host,h2]=await req('state',undefined,hc);assert.equal(host.status,200);assert.equal(h2.host,true);assert.deepEqual(h2.game,before);
 let [anon,a]=await req('state');assert.equal(anon.status,200);assert.equal(a.game,null);
+let [leave,remaining]=await req('leave',{},gc);assert.equal(leave.status,200);assert.equal(remaining.me,1);
 console.log('Two same-origin sessions recovered without signing in or changing page URL.');

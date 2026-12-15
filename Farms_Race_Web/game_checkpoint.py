@@ -87,6 +87,8 @@ def load_game(data):
         if not isinstance(attributes, dict) or any(not isinstance(key, str) for key in attributes):
             raise ValueError('Invalid checkpoint attributes.')
         obj.__dict__.update(attributes)
+    for player in players:
+        player.__dict__.setdefault('trading_enabled', True)
     state = decode(checkpoint.get('state'))
     if not isinstance(state, dict) or any(not isinstance(key, str) for key in state):
         raise ValueError('Invalid game checkpoint state.')

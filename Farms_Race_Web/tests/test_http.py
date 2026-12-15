@@ -3,6 +3,25 @@ import unittest, threading, json, urllib.request, urllib.error, http.cookiejar
 from http.server import ThreadingHTTPServer
 import server
 class HTTPTests(unittest.TestCase):
+ def test_leaving_setup(self):
+  server.ROOM=server.Room();srv=ThreadingHTTPServer(('127.0.0.1',0),server.Handler);t=threading.Thread(target=srv.serve_forever,daemon=True);t.start()
+  base='http://127.0.0.1:'+str(srv.server_address[1]);host,guest=[urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())) for _ in range(2)]
+  def req(client,path,data=None):
+   r=urllib.request.Request(base+path,data=None if data is None else json.dumps(data).encode(),headers={'Content-Type':'application/json'});return json.load(client.open(r,timeout=3))
+  try:
+   req(host,'/api/join',{'name':'Host'});req(guest,'/api/join',{'name':'Guest'})
+   req(host,'/api/claim',{'species':'Cows'});req(guest,'/api/claim',{'species':'Sheep'})
+   self.assertFalse(req(guest,'/api/leave',{})['joined'])
+   self.assertIsNone(next(slot for slot in req(host,'/api/state')['slots'] if slot['species']=='Sheep')['name'])
+   req(guest,'/api/join',{'name':'Guest'});req(guest,'/api/claim',{'species':'Sheep'})
+   req(host,'/api/start',{})
+   self.assertTrue(req(guest,'/api/leave',{})['joined'])
+   self.assertEqual(req(guest,'/api/join',{'name':'Guest'})['me'],1)
+   self.assertFalse(req(host,'/api/leave',{})['joined'])
+   self.assertFalse(req(guest,'/api/state')['joined'])
+   self.assertIsNone(server.ROOM.game)
+  finally:srv.shutdown();srv.server_close();t.join()
+
  def test_multiplayer(self):
   server.ROOM=server.Room(); srv=ThreadingHTTPServer(('127.0.0.1',0),server.Handler); t=threading.Thread(target=srv.serve_forever,daemon=True);t.start()
   base='http://127.0.0.1:'+str(srv.server_address[1]); a,b=[urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())) for _ in range(2)]

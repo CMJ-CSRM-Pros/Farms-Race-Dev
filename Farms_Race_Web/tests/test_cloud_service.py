@@ -107,6 +107,34 @@ class CloudServiceTests(unittest.TestCase):
         self.assertTrue(self.request('/api/state', code=code, cookie=new_cookie)[1]['host'])
         self.assertEqual(self.request('/api/state', code=code, cookie=cookie)[0], 404)
 
+    def test_guest_leaves_setup_and_host_closes_lobby(self):
+        _, host, code = self.create()
+        self.request('/api/cloud/seats', {'seats': {'Cows': 'human', 'Sheep': 'human'}}, code, host)
+        self.request('/api/cloud/publish', {}, code, host)
+        _, _, guest = self.request('/api/join', {'name': 'Guest'}, code)
+        self.request('/api/claim', {'species': 'Sheep'}, code, guest)
+        self.assertEqual(self.request('/api/cloud/leave', {}, code, guest)[0], 200)
+        state = self.request('/api/state', code=code, cookie=host)[1]
+        self.assertIsNone(next(slot for slot in state['slots'] if slot['species'] == 'Sheep')['name'])
+        self.assertEqual(self.request('/api/cloud/leave', {}, code, host)[0], 200)
+        self.assertEqual(self.request('/api/state', code=code, cookie=host)[0], 404)
+        self.assertEqual(self.request('/api/state', code=code, cookie=guest)[0], 404)
+
+    def test_guest_can_rejoin_during_starting_position_setup(self):
+        _, host, code = self.create()
+        self.request('/api/cloud/seats', {'seats': {'Cows': 'human', 'Sheep': 'human'}}, code, host)
+        self.request('/api/cloud/publish', {}, code, host)
+        _, _, guest = self.request('/api/join', {'name': 'Guest'}, code)
+        self.request('/api/claim', {'species': 'Sheep'}, code, guest)
+        self.request('/api/cloud/ready', {'ready': True}, code, host)
+        self.request('/api/cloud/ready', {'ready': True}, code, guest)
+        self.assertEqual(self.request('/api/start', {}, code, host)[0], 200)
+        self.assertEqual(self.request('/api/cloud/leave', {}, code, guest)[0], 200)
+        status, resumed, _ = self.request('/api/join', {'name': 'Guest'}, code, guest)
+        self.assertEqual(status, 200)
+        self.assertEqual(resumed['me'], 1)
+        self.assertIsNotNone(resumed['game']['setup'])
+
     def test_autosave_survives_unplanned_server_restart(self):
         host, cookie, code = self.create('single')
         recovery = host['host_recovery_code']

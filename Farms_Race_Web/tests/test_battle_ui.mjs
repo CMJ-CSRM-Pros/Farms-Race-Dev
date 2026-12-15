@@ -15,12 +15,51 @@ function loadBattle() {
     });
     return elements.get(id);
   };
-  const document = {querySelector: element, addEventListener() {}};
+  const document = {querySelector: element, addEventListener(type, handler) { handlers[`document:${type}`] = handler; }};
   const source = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
-  const context = {document, location: {hostname: 'localhost'}, window: {addEventListener() {}}, MutationObserver: class {observe() {}}, console};
+  const context = {document, location: {hostname: 'localhost'}, window: {addEventListener(type, handler) { handlers[`window:${type}`] = handler; }}, MutationObserver: class {observe() {}}, console};
   runInNewContext(source.replace(/\npoll\(\);\s*$/, ''), context);
   return {context, handlers, run: code => runInNewContext(code, context)};
 }
+
+test('trade controls exclude opted-out factions without pausing the turn', () => {
+  const {run} = loadBattle();
+  run(`state={me:1,game:{current:0,player_trading:true,trade_pending:false,players:[
+    {species:'Cows',trading_enabled:true},
+    {species:'Sheep',trading_enabled:true,resources:{}},
+    {species:'Pigs',trading_enabled:false},
+    {species:'Chickens',trading_enabled:true}
+  ]}}; modal=(title,html)=>{globalThis.tradeHtml=html}`);
+  assert.match(run('tradeSection(state.game,state.game.players[1])'), /Propose trade/);
+  run('tradeModal()');
+  assert.match(run('tradeHtml'), /Chickens/);
+  assert.doesNotMatch(run('tradeHtml'), /Pigs/);
+  assert.doesNotMatch(run('tradeHtml'), /turn pauses/);
+  run('state.game.players[1].trading_enabled=false');
+  assert.match(run('tradeSection(state.game,state.game.players[1])'), /Enable trades/);
+  assert.doesNotMatch(run('tradeSection(state.game,state.game.players[1])'), /Propose trade/);
+});
+
+test('mouse and touch drags pan without treating a small movement as a drag', () => {
+  const {run, handlers} = loadBattle();
+  run(`document.querySelector('#board').clientWidth=730;
+    document.querySelector('#board').clientHeight=440;
+    document.querySelector('#boardwrap').setPointerCapture=()=>{};
+    renderBoard=()=>{}; zoom=1`);
+  const down = pointerType => handlers['document:pointerdown']({
+    target:{closest:()=>true},button:0,pointerId:1,clientX:100,clientY:100,pointerType
+  });
+  down('mouse');
+  handlers['window:pointermove']({pointerId:1,clientX:103,clientY:102});
+  handlers['window:pointerup']({pointerId:1});
+  assert.equal(run('suppressBoardClick'), false);
+  down('touch');
+  handlers['window:pointermove']({pointerId:1,clientX:120,clientY:110});
+  handlers['window:pointerup']({pointerId:1});
+  assert.equal(run('panX'), -20);
+  assert.equal(run('panY'), -10);
+  assert.equal(run('suppressBoardClick'), true);
+});
 
 test('victory target selector offers 10 through 20 and reflects host setting', () => {
   const {run} = loadBattle();

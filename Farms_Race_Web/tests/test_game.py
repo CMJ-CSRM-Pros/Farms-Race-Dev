@@ -88,7 +88,7 @@ class GameTests(unittest.TestCase):
         g=self.g;self.g.players[1].spy_cards=['Pocket Nuke'];g.players[1].resources['Wood']=3;self.d.human_token=2
         s=g.snapshot(0);self.assertIsNone(s['players'][1]['spies']);self.assertIsNone(s['players'][1]['resources']);self.assertEqual(next(r for r in s['regions'] if r['id']=='-1,0')['humans'],'?')
         self.assertEqual(g.snapshot(1)['players'][1]['spies'],['Pocket Nuke'])
-    def test_player_trade_visibility_pause_and_atomic_exchange(self):
+    def test_player_trade_visibility_and_atomic_exchange_without_pausing_turn(self):
         g=self.g;g.player_trading=True;g.players[1].resources['Wheat']=2;g.players[2].resources['Wood']=3;status=g.status;log_count=len(g.turn_log)
         g.action(1,'player_trade_offer',{'target':2,'give':{'Wheat':2},'receive':{'Wood':3}})
         self.assertTrue(g.snapshot(0)['trade_pending']);self.assertIsNone(g.snapshot(0)['trade_offer'])
@@ -96,9 +96,9 @@ class GameTests(unittest.TestCase):
         self.assertEqual(g.status,status);self.assertEqual(len(g.turn_log),log_count)
         self.assertEqual(g.snapshot(1)['trade_offer']['receive'],{'Wood':3})
         self.assertEqual(g.snapshot(2)['trade_offer']['proposer_name'],'Sheep')
-        with self.assertRaisesRegex(ValueError,'turn is paused'):
-            g.action(0,'prepare',{})
-        g.phase='Actions';g.players[0].resources['Wheat']=3
+        g.action(0,'prepare',{})
+        self.assertEqual(g.phase,'Actions')
+        g.players[0].resources['Wheat']=3
         g.action(0,'trade',{'give':'Wheat','receive':'Brick'})
         self.assertIsNotNone(g.trade_offer)
         g.action(2,'player_trade_accept',{})
@@ -130,12 +130,33 @@ class GameTests(unittest.TestCase):
         g.players[2].is_ai_slot=True
         with self.assertRaisesRegex(ValueError,'AI factions'):
             g.action(2,'player_trade_offer',{'target':1,'give':{'Wood':1},'receive':{'Wheat':1}})
-    def test_player_trade_stops_ai_turn_progression(self):
+    def test_player_trade_does_not_stop_ai_turn_progression(self):
         g=self.g;g.player_trading=True;g.players[0].is_ai_slot=True;g.players[1].resources['Wheat']=1;g.players[2].resources['Wood']=1
         g.action(1,'player_trade_offer',{'target':2,'give':{'Wheat':1},'receive':{'Wood':1}})
         phase=g.phase;herds=g.total_herds(0)
         g.ai_step()
-        self.assertEqual(g.phase,phase);self.assertEqual(g.total_herds(0),herds)
+        self.assertNotEqual(g.phase,phase);self.assertGreaterEqual(g.total_herds(0),herds)
+        self.assertIsNotNone(g.trade_offer)
+    def test_trade_opt_out_excludes_players_and_closes_their_offers(self):
+        g=self.g;g.player_trading=True;g.players[1].resources['Wheat']=1;g.players[2].resources['Wood']=1
+        g.action(2,'player_trade_preference',{'enabled':False})
+        self.assertFalse(g.snapshot(1)['players'][2]['trading_enabled'])
+        with self.assertRaises(ValueError):
+            g.action(1,'player_trade_offer',{'target':2,'give':{'Wheat':1},'receive':{'Wood':1}})
+        g.action(1,'player_trade_offer',{'target':None,'give':{'Wheat':1},'receive':{'Wood':1}})
+        self.assertFalse(g.snapshot(2)['trade_offers'])
+        with self.assertRaisesRegex(ValueError,'not eligible'):
+            g.action(2,'player_trade_accept',{})
+        g.action(1,'player_trade_preference',{'enabled':False})
+        self.assertIsNone(g.trade_offer)
+        g.action(2,'player_trade_preference',{'enabled':True})
+        self.assertTrue(g.snapshot(2)['players'][2]['trading_enabled'])
+    def test_trade_expires_when_a_participant_starts_their_turn(self):
+        g=self.g;g.player_trading=True;g.players[1].resources['Wheat']=1
+        g.action(1,'player_trade_offer',{'target':2,'give':{'Wheat':1},'receive':{'Wood':1}})
+        g.advance_turn()
+        self.assertEqual(g.current_player_index,1)
+        self.assertIsNone(g.trade_offer)
     def test_public_declines_are_individual_and_close_when_exhausted(self):
         g=self.g;g.player_trading=True;g.players[1].resources['Wheat']=1;g.players[3].resources['Wood']=1
         g.action(1,'player_trade_offer',{'target':None,'give':{'Wheat':1},'receive':{'Wood':1}})
