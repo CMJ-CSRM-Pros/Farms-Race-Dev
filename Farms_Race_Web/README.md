@@ -2,7 +2,7 @@
 
 The host must enable **Advanced game setup** to customize map shape and resources, turn order, battle response timing, mutations, or AI difficulty. Otherwise the default map shape, faction order, active battle timing, one mutation per faction, and Normal AI apply. Disabling Advanced restores those defaults and generates a new default-shape map. Easy AI chooses random moves and attacks; Normal uses the existing scoring; Hard commits larger forces and avoids unfavorable attacks. Difficulty also applies to factions transferred to AI.
 
-All players and spectators focus on the active faction's territory at the start of each turn. Battle Round Results shows the target, adjacent properties, and individual herds and humans. White hearts mark healthy herds. Each human player selects and applies incoming damage, including lethal damage; zero damage resolves automatically.
+All players and spectators focus on the active faction's territory at the start of each turn. Battle Round Results shows the target and attack origins in their board positions, separately from the individual herds and humans. White hearts mark healthy herds. Each human player selects and applies incoming damage, including lethal damage; the indicator shows allocated and remaining damage. Zero damage resolves automatically.
 
 The host can cycle to a symmetric Island map: all Plutonium, Brick, and Weapons tiles are on the central island, while four matching Wheat/Wood peninsulas end at equally distant starting sites. Resource randomization preserves the four identical peninsula layouts and the island resource totals.
 
